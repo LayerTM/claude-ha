@@ -1,7 +1,7 @@
 # Home Assistant's own test harness, released with Home Assistant and pinning
-# it exactly (2026.11.3 on Python 3.14). Its homeassistant pin decides every
+# it exactly (2026.12.0 on Python 3.14). Its homeassistant pin decides every
 # component requirement below it.
-pytest-homeassistant==2026.11.3
+pytest-homeassistant==2026.12.0
 # Coverage for the 100% gate (the harness does not bring it).
 pytest-cov==7.1.0
 
