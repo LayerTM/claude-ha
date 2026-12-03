@@ -100,6 +100,11 @@ def _mismatch_issue(
     )
 
 
+def _info_field(info: Any, key: str) -> Any:
+    """Read a device-info field (a mapping before Home Assistant 2026.12)."""
+    return info[key] if isinstance(info, dict) else getattr(info, key)
+
+
 def _client(hass: HomeAssistant) -> ClaudeClient:
     return ClaudeClient(
         async_get_clientsession(hass), TEST_BASE_URL, TEST_TOKEN, engine=CLAUDE
@@ -307,10 +312,10 @@ def test_device_version_prefers_the_engine_version(
 
     info = build_device_info(mock_config_entry, status)
 
-    assert info["sw_version"] == sw_version
-    assert info["name"] == "Claude Code"
-    assert info["manufacturer"] == "Anthropic"
-    assert info["model"] == "Claude Code app"
+    assert _info_field(info, "sw_version") == sw_version
+    assert _info_field(info, "name") == "Claude Code"
+    assert _info_field(info, "manufacturer") == "Anthropic"
+    assert _info_field(info, "model") == "Claude Code app"
 
 
 async def test_client_rejects_another_engine(
