@@ -457,7 +457,7 @@ async def test_chat_remember_voice_is_spoken(
         satellite_id=VOICE_SATELLITE,
     )
     assert _speech(asked) == (
-        "Got it. Remember: Guests sleep upstairs. Say yes to confirm."
+        "Got it. Remember: Guests sleep upstairs. Shall I go ahead, yes or no?"
     )
 
 
@@ -791,7 +791,8 @@ async def test_memory_beside_an_auto_action_is_said(
 ) -> None:
     """An auto-run action reports the dropped suggestion too (voice: one line)."""
     _mock_status(aioclient_mock, memory=True)
-    hass.states.async_set("light.desk", "on")
+    # Already off, so the write's outcome is there without a device to follow it.
+    hass.states.async_set("light.desk", "off")
     _mock_reply(
         aioclient_mock,
         {

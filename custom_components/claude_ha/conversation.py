@@ -10,13 +10,14 @@ per-domain 403 is a backstop; Assist entity exposure is the outer ceiling.
 
 from __future__ import annotations
 
+from collections.abc import AsyncGenerator
 import re
-from typing import Any, Literal
+from typing import Any, Final, Literal
 
 import yaml
 
 from homeassistant.components import conversation
-from homeassistant.const import MATCH_ALL
+from homeassistant.const import MATCH_ALL, STATE_OFF, STATE_ON
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers import entity_registry as er, intent, issue_registry as ir
 from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
@@ -65,6 +66,7 @@ from .engines import engine_for_entry
 from .entity import build_device_info
 from .issues import async_clear_issues, async_raise_issue
 from .memory import async_may_edit_household
+from .outcome import WriteWatch
 from .replies import Words, async_words
 from .risk import is_auto_ok
 from .vision import resolve_camera
@@ -74,6 +76,12 @@ from .web import async_note_web_outcome
 # entity state updates, so this does not gate them; the app owns concurrency
 # control (it returns 503 when its own cap is reached).
 PARALLEL_UPDATES = 0
+
+# What a write says of a target that never showed the state it was asked for.
+_NOT_REACHED: Final = {
+    STATE_ON: "write_not_turned_on",
+    STATE_OFF: "write_not_turned_off",
+}
 
 # Conservative yes/no vocabulary (case-insensitive, trimmed). Unknown => neither.
 _AFFIRM = frozenset(
@@ -322,7 +330,7 @@ class ClaudeConversationEntity(conversation.ConversationEntity):
         # an unambiguous, user-confirmed target.
         delete_query = _delete_query(text)
         if delete_query is not None:
-            return self._handle_delete_request(
+            return await self._handle_delete_request(
                 user_input,
                 chat_log,
                 conv_id,
@@ -379,7 +387,7 @@ class ClaudeConversationEntity(conversation.ConversationEntity):
                 expires_at=dt_util.utcnow() + CHAT_PENDING_TTL,
                 automation=automation,
             )
-            return self._automation_confirm_reply(
+            return await self._automation_confirm_reply(
                 user_input,
                 chat_log,
                 automation,
@@ -419,15 +427,15 @@ class ClaudeConversationEntity(conversation.ConversationEntity):
             expires_at=dt_util.utcnow() + CHAT_PENDING_TTL,
         )
         answer = "" if streamed else result.text
+        note = self._dropped_memory_note(user_input, result, words)
         if _surface(user_input) == SURFACE_VOICE:
             # Spoken: drop the markdown proposal block, targets and "(yes/no)" —
             # all noise aloud — for one short, speakable confirmation.
-            message = _spoken_confirm(answer, summary, words)
+            message = _spoken_confirm(answer, summary, words, note)
         else:
             proposed = _render_proposal(answer, proposal, words)
-            message = f"{proposed}\n\n{words('confirm_ask')}"
-        note = self._dropped_memory_note(user_input, result, words)
-        return self._reply(user_input, chat_log, message.strip() + note)
+            message = f"{proposed}\n\n{words('confirm_ask')}".strip() + note
+        return await self._reply(user_input, chat_log, message)
 
     async def _async_auto_write(
         self,
@@ -447,29 +455,33 @@ class ClaudeConversationEntity(conversation.ConversationEntity):
         confirmation would run it twice. An ``action_failed`` that names no
         action is an error, never "Done".
         """
-        try:
-            written = await self.coordinator.client.async_prompt(
-                user_input.text,
-                mode=MODE_WRITE,
-                intents=intents,
-                confirmation=CONFIRMATION_AUTO,
-                conversation_id=conv_id,
-                caller=user_input.context.user_id,
-                language=user_input.language,
-                surface=_surface(user_input),
-            )
-        except ClaudeActionFailedError as err:
-            if not err.actions:
-                return await self._error(user_input, chat_log, err)
-            reply = _write_reply(self.coordinator.hass, words, summary, err.actions)
-        except ClaudeConnectionError:
-            reply = words("write_unconfirmed", summary=summary)
-        except ClaudeError:
-            return None
-        else:
-            reply = _write_reply(self.coordinator.hass, words, summary, written.actions)
         note = self._dropped_memory_note(user_input, read, words)
-        return self._reply(user_input, chat_log, f"{reply}{note}")
+        with WriteWatch(self.coordinator.hass, intents) as watch:
+            try:
+                written = await self.coordinator.client.async_prompt(
+                    user_input.text,
+                    mode=MODE_WRITE,
+                    intents=intents,
+                    confirmation=CONFIRMATION_AUTO,
+                    conversation_id=conv_id,
+                    caller=user_input.context.user_id,
+                    language=user_input.language,
+                    surface=_surface(user_input),
+                )
+            except ClaudeActionFailedError as err:
+                if not err.actions:
+                    return await self._error(user_input, chat_log, err)
+                actions: list[ActionOutcome] | None = err.actions
+            except ClaudeConnectionError:
+                reply = words("write_unconfirmed", summary=summary)
+                return await self._reply(user_input, chat_log, f"{reply}{note}")
+            except ClaudeError:
+                return None
+            else:
+                actions = written.actions
+            return await self._written(
+                user_input, chat_log, watch, intents, summary, words, actions, note
+            )
 
     async def _async_stream_read(
         self,
@@ -574,7 +586,7 @@ class ClaudeConversationEntity(conversation.ConversationEntity):
             if user_input.context.user_id is None:
                 answer = "" if streamed else result.text
                 message = f"{answer}\n\n{words('memory_needs_user')}".strip()
-                return self._reply(user_input, chat_log, message)
+                return await self._reply(user_input, chat_log, message)
             return await self._memory_confirm_reply(
                 user_input,
                 chat_log,
@@ -585,7 +597,7 @@ class ClaudeConversationEntity(conversation.ConversationEntity):
                 streamed,
                 words,
             )
-        return self._answer_reply(user_input, chat_log, result.text, streamed)
+        return await self._answer_reply(user_input, chat_log, result.text, streamed)
 
     async def _memory_confirm_reply(
         self,
@@ -612,7 +624,7 @@ class ClaudeConversationEntity(conversation.ConversationEntity):
         forget = tuple(fact_id for fact_id in change.forget if fact_id in visible)
         change = MemoryChange(change.remember, forget)
         if not change.remember and not change.forget:
-            return self._answer_reply(user_input, chat_log, text, streamed)
+            return await self._answer_reply(user_input, chat_log, text, streamed)
         answer = "" if streamed else text
         pending_store[conv_id, user_input.context.user_id] = PendingProposal(
             entry_id=self.coordinator.config_entry.entry_id,
@@ -637,7 +649,7 @@ class ClaudeConversationEntity(conversation.ConversationEntity):
             parts.append("\n".join(lines))
             parts.append(words("confirm_ask"))
             message = "\n\n".join(parts)
-        return self._reply(user_input, chat_log, message)
+        return await self._reply(user_input, chat_log, message)
 
     async def _async_apply_memory(
         self,
@@ -658,11 +670,11 @@ class ClaudeConversationEntity(conversation.ConversationEntity):
                 lines.append(words("remembered", fact=fact.text))
         except ClaudeError as err:
             return await self._error(user_input, chat_log, err)
-        return self._reply(
+        return await self._reply(
             user_input, chat_log, "\n".join(lines) or words("write_done_bare")
         )
 
-    def _answer_reply(
+    async def _answer_reply(
         self,
         user_input: conversation.ConversationInput,
         chat_log: conversation.ChatLog,
@@ -673,9 +685,9 @@ class ClaudeConversationEntity(conversation.ConversationEntity):
         if streamed:
             # The streamed deltas are already the assistant turn.
             return self._result(user_input, chat_log, streamed)
-        return self._reply(user_input, chat_log, text)
+        return await self._reply(user_input, chat_log, text)
 
-    def _automation_confirm_reply(
+    async def _automation_confirm_reply(
         self,
         user_input: conversation.ConversationInput,
         chat_log: conversation.ChatLog,
@@ -697,11 +709,11 @@ class ClaudeConversationEntity(conversation.ConversationEntity):
         answer = "" if streamed else text
         if _surface(user_input) == SURFACE_VOICE:
             key = "automation_update_spoken" if update else "automation_create_spoken"
-            message = _spoken_confirm(answer, words(key, alias=alias), words)
-            return self._reply(user_input, chat_log, message + note)
+            message = _spoken_confirm(answer, words(key, alias=alias), words, note)
+            return await self._reply(user_input, chat_log, message)
         block = _render_automation_draft(answer, automation, words)
         ask = words("automation_update_ask" if update else "automation_create_ask")
-        return self._reply(user_input, chat_log, f"{block}\n\n{ask}{note}")
+        return await self._reply(user_input, chat_log, f"{block}\n\n{ask}{note}")
 
     async def _async_commit_automation(
         self,
@@ -716,7 +728,7 @@ class ClaudeConversationEntity(conversation.ConversationEntity):
             await async_commit_automation(self.coordinator.hass, automation)
         except ClaudeError as err:
             return await self._error(user_input, chat_log, err)
-        return self._reply(
+        return await self._reply(
             user_input, chat_log, words("automation_created", summary=summary)
         )
 
@@ -735,10 +747,12 @@ class ClaudeConversationEntity(conversation.ConversationEntity):
         hass = self.coordinator.hass
         matches = find_automations(hass, query)
         if not matches:
-            return self._reply(user_input, chat_log, words("automation_not_found"))
+            return await self._reply(
+                user_input, chat_log, words("automation_not_found")
+            )
         if len(matches) > 1:
             names = ", ".join(f"'{match.name}'" for match in matches)
-            return self._reply(
+            return await self._reply(
                 user_input, chat_log, words("automation_ambiguous", names=names)
             )
         target = matches[0]
@@ -748,7 +762,9 @@ class ClaudeConversationEntity(conversation.ConversationEntity):
             # An unreadable store says why; it must not read as "no such automation".
             return await self._error(user_input, chat_log, err)
         if current is None:
-            return self._reply(user_input, chat_log, words("automation_unreadable"))
+            return await self._reply(
+                user_input, chat_log, words("automation_unreadable")
+            )
         try:
             result, streamed = await self._async_stream_read(
                 user_input,
@@ -764,7 +780,7 @@ class ClaudeConversationEntity(conversation.ConversationEntity):
         if result.automation is None:
             # The model didn't return an updated config (e.g. it declined) — just
             # show its answer; nothing is held for confirmation.
-            return self._answer_reply(user_input, chat_log, result.text, streamed)
+            return await self._answer_reply(user_input, chat_log, result.text, streamed)
         updated = result.automation
         alias = _automation_alias(updated, words)
         pending_store[conv_id, user_input.context.user_id] = PendingProposal(
@@ -777,7 +793,7 @@ class ClaudeConversationEntity(conversation.ConversationEntity):
             automation=updated,
             update_target_id=target.config_id,
         )
-        return self._automation_confirm_reply(
+        return await self._automation_confirm_reply(
             user_input,
             chat_log,
             updated,
@@ -802,7 +818,7 @@ class ClaudeConversationEntity(conversation.ConversationEntity):
             await async_update_automation(self.coordinator.hass, automation, target_id)
         except ClaudeError as err:
             return await self._error(user_input, chat_log, err)
-        return self._reply(
+        return await self._reply(
             user_input, chat_log, words("automation_updated", summary=summary)
         )
 
@@ -855,10 +871,10 @@ class ClaudeConversationEntity(conversation.ConversationEntity):
                 words,
             )
         if decision is False:
-            return self._reply(user_input, chat_log, words("cancelled"))
+            return await self._reply(user_input, chat_log, words("cancelled"))
         return None
 
-    def _handle_delete_request(
+    async def _handle_delete_request(
         self,
         user_input: conversation.ConversationInput,
         chat_log: conversation.ChatLog,
@@ -872,10 +888,12 @@ class ClaudeConversationEntity(conversation.ConversationEntity):
         """Resolve a delete request: none -> say so, many -> ask, one -> confirm."""
         matches = find_automations(self.coordinator.hass, query)
         if not matches:
-            return self._reply(user_input, chat_log, words("automation_not_found"))
+            return await self._reply(
+                user_input, chat_log, words("automation_not_found")
+            )
         if len(matches) > 1:
             names = ", ".join(f"'{match.name}'" for match in matches)
-            return self._reply(
+            return await self._reply(
                 user_input, chat_log, words("automation_ambiguous", names=names)
             )
         match = matches[0]
@@ -895,7 +913,7 @@ class ClaudeConversationEntity(conversation.ConversationEntity):
         else:
             # Hassfest forbids quotes around a placeholder, so the code quotes the name.
             message = words("automation_delete_ask", name=f"'{match.name}'")
-        return self._reply(user_input, chat_log, message)
+        return await self._reply(user_input, chat_log, message)
 
     async def _async_delete_automation(
         self,
@@ -910,7 +928,7 @@ class ClaudeConversationEntity(conversation.ConversationEntity):
             await async_delete_automation(self.coordinator.hass, config_id)
         except ClaudeError as err:
             return await self._error(user_input, chat_log, err)
-        return self._reply(
+        return await self._reply(
             user_input, chat_log, words("automation_deleted", summary=summary)
         )
 
@@ -924,45 +942,65 @@ class ClaudeConversationEntity(conversation.ConversationEntity):
         words: Words,
     ) -> conversation.ConversationResult:
         """Run a confirmed write with the stored, validated intents."""
-        hass = self.coordinator.hass
-        try:
-            result = await self.coordinator.client.async_prompt(
-                prompt,
-                mode=MODE_WRITE,
-                intents=intents,
-                confirmation=CONFIRMATION_CONFIRMED,
-                conversation_id=chat_log.conversation_id,
-                caller=user_input.context.user_id,
-                language=user_input.language,
-                surface=_surface(user_input),
+        with WriteWatch(self.coordinator.hass, intents) as watch:
+            try:
+                result = await self.coordinator.client.async_prompt(
+                    prompt,
+                    mode=MODE_WRITE,
+                    intents=intents,
+                    confirmation=CONFIRMATION_CONFIRMED,
+                    conversation_id=chat_log.conversation_id,
+                    caller=user_input.context.user_id,
+                    language=user_input.language,
+                    surface=_surface(user_input),
+                )
+            except ClaudeActionFailedError as err:
+                if not err.actions:
+                    return await self._error(user_input, chat_log, err)
+                actions: list[ActionOutcome] | None = err.actions
+            except ClaudeError as err:
+                return await self._error(user_input, chat_log, err)
+            else:
+                actions = result.actions
+            return await self._written(
+                user_input, chat_log, watch, intents, summary, words, actions
             )
-        except ClaudeActionFailedError as err:
-            if err.actions:
-                reply = _write_reply(hass, words, summary, err.actions)
-                return self._reply(user_input, chat_log, reply)
-            return await self._error(user_input, chat_log, err)
-        except ClaudeError as err:
-            return await self._error(user_input, chat_log, err)
-        reply = _write_reply(hass, words, summary, result.actions)
-        return self._reply(user_input, chat_log, reply)
 
-    def _reply(
+    async def _written(
+        self,
+        user_input: conversation.ConversationInput,
+        chat_log: conversation.ChatLog,
+        watch: WriteWatch,
+        intents: list[dict[str, Any]],
+        summary: str,
+        words: Words,
+        actions: list[ActionOutcome] | None,
+        note: str = "",
+    ) -> conversation.ConversationResult:
+        """Say what a write did, from the app's answer and the home's state."""
+        observed = await watch.async_outcome(
+            actions, intents, lambda state: words(_NOT_REACHED[state])
+        )
+        reply = _write_reply(self.coordinator.hass, words, summary, observed)
+        return await self._reply(user_input, chat_log, f"{reply}{note}", observed)
+
+    async def _reply(
         self,
         user_input: conversation.ConversationInput,
         chat_log: conversation.ChatLog,
         text: str,
+        actions: list[ActionOutcome] | None = None,
     ) -> conversation.ConversationResult:
-        """Record an assistant reply and build the result."""
-        chat_log.async_add_assistant_content_without_tools(
-            conversation.AssistantContent(agent_id=user_input.agent_id, content=text)
-        )
-        return self._result(user_input, chat_log, text)
+        """Say a reply and build the result; ``actions`` are a write's outcomes."""
+        await _say(user_input, chat_log, text)
+        return self._result(user_input, chat_log, text, actions)
 
     def _result(
         self,
         user_input: conversation.ConversationInput,
         chat_log: conversation.ChatLog,
         speech: str,
+        actions: list[ActionOutcome] | None = None,
     ) -> conversation.ConversationResult:
         """Build the turn's result from the answer this agent just recorded.
 
@@ -971,13 +1009,36 @@ class ClaudeConversationEntity(conversation.ConversationEntity):
         agent never provides it (Claude runs in the app), so a local intent
         the Assist pipeline tried and failed before falling back here would make
         Claude's answer an error response.
+
+        A write's result names its targets: the ones every action went through
+        on as succeeded, the rest as failed, and a write with any failure is an
+        error response, never ``action_done``.
         """
         response = intent.IntentResponse(language=user_input.language)
         response.async_set_speech(speech)
+        if actions is not None:
+            done, failed = _split_targets(actions)
+            if failed:
+                response.async_set_error(
+                    intent.IntentResponseErrorCode.FAILED_TO_HANDLE, speech
+                )
+            response.async_set_results(
+                success_results=[self._result_target(target) for target in done],
+                failed_results=[self._result_target(target) for target in failed],
+            )
         return conversation.ConversationResult(
             response=response,
             conversation_id=chat_log.conversation_id,
             continue_conversation=chat_log.continue_conversation,
+        )
+
+    def _result_target(self, target: str) -> intent.IntentResponseTarget:
+        """Name one entity a write acted on, as an intent response does."""
+        state = self.coordinator.hass.states.get(target)
+        return intent.IntentResponseTarget(
+            name=state.name if state is not None else target,
+            type=intent.IntentResponseTargetType.ENTITY,
+            id=target,
         )
 
     async def _error(
@@ -1008,14 +1069,37 @@ class ClaudeConversationEntity(conversation.ConversationEntity):
                 placeholders=engine.placeholders,
                 translation_key=refused_key(ISSUE_SIGNIN_EXPIRED, err.credential),
             )
+        message = await async_error_message(self.hass, user_input.language, err)
+        await _say(user_input, chat_log, message)
         response = intent.IntentResponse(language=user_input.language)
-        response.async_set_error(
-            intent.IntentResponseErrorCode.UNKNOWN,
-            await async_error_message(self.hass, user_input.language, err),
-        )
+        response.async_set_error(intent.IntentResponseErrorCode.UNKNOWN, message)
         return conversation.ConversationResult(
             response=response, conversation_id=chat_log.conversation_id
         )
+
+
+async def _say(
+    user_input: conversation.ConversationInput,
+    chat_log: conversation.ChatLog,
+    text: str,
+) -> None:
+    """Add a reply to the chat log the way streamed text is added.
+
+    An Assist pipeline whose text-to-speech takes streamed text speaks what
+    reaches the chat log as deltas once the turn has streamed enough, and from
+    then on nothing else: a reply added whole would be in the result but never
+    heard. Sent as one more assistant message of deltas, it is spoken after
+    the streamed answer, and it is the whole answer otherwise.
+    """
+
+    async def _deltas() -> AsyncGenerator[conversation.AssistantContentDeltaDict]:
+        yield {"role": "assistant"}
+        yield {"content": text}
+
+    async for _content in chat_log.async_add_delta_content_stream(
+        user_input.agent_id, _deltas()
+    ):
+        pass
 
 
 def _write_reply(
@@ -1029,13 +1113,13 @@ def _write_reply(
     The verdict is decided here, never by the model; only its words come from the
     conversation's language. A core that sends no ``actions`` (an older one) is
     taken at its 200, as before. Otherwise each failed action is named by its
-    target's friendly name with Home Assistant's own reason, and the ones that
-    went through are named too.
+    target's friendly name with the reason, and the targets every action went
+    through on are named too.
     """
     failed = [action for action in actions or () if not action.ok]
     if not failed:
         return words("write_done", summary=summary)
-    done = [action for action in actions or () if action.ok]
+    done, _failed_targets = _split_targets(actions or [])
     text = words(
         "write_not_done",
         summary=summary,
@@ -1044,9 +1128,19 @@ def _write_reply(
     if done:
         text += words(
             "write_went_through",
-            went_through=", ".join(_target_name(hass, words, a.target) for a in done),
+            went_through=", ".join(_target_name(hass, words, t) for t in done),
         )
     return f"{text}."
+
+
+def _split_targets(actions: list[ActionOutcome]) -> tuple[list[str], list[str]]:
+    """Return a write's targets: the ones every action went through on, the rest.
+
+    Each target once, in the order its first action came.
+    """
+    failed = list(dict.fromkeys(a.target for a in actions if not a.ok))
+    done = [t for t in dict.fromkeys(a.target for a in actions) if t not in failed]
+    return done, failed
 
 
 def _failure(hass: HomeAssistant, words: Words, action: ActionOutcome) -> str:
@@ -1061,14 +1155,16 @@ def _target_name(hass: HomeAssistant, words: Words, target: str) -> str:
     return state.name if state is not None else target or words("target_fallback")
 
 
-def _spoken_confirm(answer: str, summary: str, words: Words) -> str:
+def _spoken_confirm(answer: str, summary: str, words: Words, note: str = "") -> str:
     """Build a short, TTS-friendly confirmation (no markdown, targets or slashes).
 
     The read answer has usually already streamed (``answer`` empty then); when it
-    hasn't, it is kept so the spoken turn still carries it. "Say yes" pairs with
-    the affirm vocabulary in :data:`_AFFIRM`.
+    hasn't, it is kept so the spoken turn still carries it. A ``note`` goes
+    before the question: the question is said last, and a reply that ends in a
+    question mark is what keeps a voice satellite listening for the answer
+    (``ChatLog.continue_conversation``). Its yes pairs with :data:`_AFFIRM`.
     """
-    parts = [answer.strip()] if answer.strip() else []
+    parts = [part.strip() for part in (answer, note) if part.strip()]
     parts.append(words("confirm_spoken", summary=summary))
     return " ".join(parts)
 
@@ -1150,4 +1246,4 @@ class ClaudeWebConversationEntity(ClaudeConversationEntity):
             async_note_web_outcome(self.hass, entry.entry_id, engine, err)
             return await self._error(user_input, chat_log, err)
         async_note_web_outcome(self.hass, entry.entry_id, engine, None)
-        return self._reply(user_input, chat_log, result.text)
+        return await self._reply(user_input, chat_log, result.text)

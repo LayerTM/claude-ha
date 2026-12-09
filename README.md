@@ -176,11 +176,18 @@ whether to carry it out immediately or confirm:
 
 - **Benign, low-risk actions run right away** (e.g. turning a light on) and reply
   `Done: …`. If Home Assistant refuses an action, the reply names the targets
-  that failed instead (with an app that reports each action's outcome). These
-  words (`Done`, `Not done`, `Failed`, `Went through`) follow the Assist language
-  — German and English are translated; other languages show the English text.
+  that failed instead (with an app that reports each action's outcome). For an
+  entity whose state is `on` / `off`, Home Assistant accepting the command is not
+  enough: `Done` waits (up to 5 seconds) until the entity has shown every state it
+  was asked for, in order, and otherwise the reply names it — for example
+  `Not done: … Failed: Porch light (did not turn off)`. These words (`Done`,
+  `Not done`, `Failed`, `Went through`) follow the Assist language — English,
+  German and Hungarian are translated; other languages show the English text.
   The same goes for the confirmation question and its answers: in German `ja` /
   `nein` work next to `yes` / `no`.
+- **On a voice satellite** the outcome or the confirmation question is spoken
+  after Claude's streamed answer, and the question (`… Shall I go ahead, yes or
+  no?`) keeps the satellite listening, so you can answer `yes` or `no` aloud.
 - **Important actions are held and confirmed** with a plain `yes` / `no` — anything
   the deterministic classifier flags (locks, alarms, garage/door/gate covers,
   firmware updates, router/AP and other config entities, and opaque-effect

@@ -12,6 +12,12 @@
     "write_went_through": {
       "message": ". Végrehajtva: {went_through}"
     },
+    "write_not_turned_on": {
+      "message": "nem kapcsolt be"
+    },
+    "write_not_turned_off": {
+      "message": "nem kapcsolt ki"
+    },
     "target_fallback": {
       "message": "a cél"
     },
@@ -31,7 +37,7 @@
       "message": "Megerősíted? (igen/nem)"
     },
     "confirm_spoken": {
-      "message": "{summary}. Mondd, hogy igen, ha megerősíted."
+      "message": "{summary}. Megcsináljam, igen vagy nem?"
     },
     "confirm_yes": {
       "message": "igen, jó, rendben, persze"

@@ -584,7 +584,7 @@ async def test_voice_confirmation_is_spoken_friendly(
         satellite_id=VOICE_SATELLITE,
     )
     speech = result.response.speech["plain"]["speech"]
-    assert "Say yes to confirm" in speech
+    assert "Shall I go ahead, yes or no?" in speech
     # None of the aloud-noisy affordances leak into a spoken turn.
     assert "Confirm? (yes/no)" not in speech
     assert "switch.heater" not in speech
@@ -594,11 +594,11 @@ async def test_voice_confirmation_is_spoken_friendly(
 def test_spoken_confirm_keeps_unstreamed_answer() -> None:
     """When the read hasn't streamed, the answer is kept before the confirm line."""
     assert _spoken_confirm("It is 21 degrees.", "Turn on the fan", _EN) == (
-        "It is 21 degrees. Turn on the fan. Say yes to confirm."
+        "It is 21 degrees. Turn on the fan. Shall I go ahead, yes or no?"
     )
     assert (
         _spoken_confirm("", "Turn on the fan", _EN)
-        == "Turn on the fan. Say yes to confirm."
+        == "Turn on the fan. Shall I go ahead, yes or no?"
     )
 
 
@@ -685,7 +685,7 @@ async def test_automation_draft_voice_asks_spoken_confirm(
     speech = result.response.speech["plain"]["speech"]
     assert "```yaml" not in speech
     assert "Create automation Morning greeting" in speech
-    assert "Say yes to confirm" in speech
+    assert "Shall I go ahead, yes or no?" in speech
 
 
 async def test_automation_confirm_routes_to_commit(
@@ -914,7 +914,7 @@ async def test_delete_flow_voice_uses_spoken_confirm(
     )
     speech = result.response.speech["plain"]["speech"]
     assert "Delete automation Morning Lights" in speech
-    assert "Say yes to confirm" in speech
+    assert "Shall I go ahead, yes or no?" in speech
 
 
 async def test_delete_commit_failure_is_a_clean_error(
@@ -1581,7 +1581,10 @@ async def test_confirmed_write_names_the_failed_target(
             "actions": [_OK_A, _FAILED_B],
         },
     )
-    assert result.response.response_type is not intent.IntentResponseType.ERROR
+    # The verdict comes from the actions, not the generic error answer.
+    assert result.response.error_code is intent.IntentResponseErrorCode.FAILED_TO_HANDLE
+    assert [target.id for target in result.response.failed_results] == ["light.b"]
+    assert [target.id for target in result.response.success_results] == ["light.a"]
     assert _spoken(result) == (
         "Not done: Turn off the lamps. Failed: Desk lamp (light.b is unavailable). "
         "Went through: light.a."

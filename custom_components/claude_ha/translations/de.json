@@ -12,6 +12,12 @@
     "write_went_through": {
       "message": ". Ausgeführt: {went_through}"
     },
+    "write_not_turned_on": {
+      "message": "hat sich nicht eingeschaltet"
+    },
+    "write_not_turned_off": {
+      "message": "hat sich nicht ausgeschaltet"
+    },
     "target_fallback": {
       "message": "das Ziel"
     },
@@ -31,7 +37,7 @@
       "message": "Bestätigen? (ja/nein)"
     },
     "confirm_spoken": {
-      "message": "{summary}. Sag ja, um zu bestätigen."
+      "message": "{summary}. Soll ich das machen, ja oder nein?"
     },
     "confirm_yes": {
       "message": "ja"
