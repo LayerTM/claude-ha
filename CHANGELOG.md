@@ -6,6 +6,25 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [1.18.2] - 2026-12-09
+
+### Fixed
+
+- A write is reported `Done` only when the home shows it. Home Assistant answers
+  an action once the command is accepted, before a device has followed it, so a
+  light that ignored a command, or took two commands sent back to back out of
+  order, was still reported `Done`. Now an entity whose state is `on` / `off` must
+  show every state it was asked for, in order, within 5 seconds; otherwise the
+  reply is `Not done` and names it (`did not turn on` / `did not turn off`). The
+  conversation result lists the targets that succeeded and failed, and a write
+  with a failure is an error response instead of `action_done` (#126).
+- On a voice satellite, the outcome of an action and the confirmation question are
+  spoken. Once Claude's answer had streamed to the speaker, the reply that
+  followed it was in the result but never said aloud (#126).
+- A spoken confirmation is now a question (`… Shall I go ahead, yes or no?`), so a
+  voice satellite keeps listening for the answer; before, it stopped listening
+  and the held action could not be confirmed by voice (#126).
+
 ## [1.18.1] - 2026-11-26
 
 ### Fixed
@@ -891,7 +910,8 @@ Initial release.
 - Full test suite (100% coverage), strict typing, and CI running hassfest, HACS
   validation, ruff, mypy, pytest and a secret scan.
 
-[Unreleased]: https://github.com/LayerTM/claude-ha/compare/v1.18.1...HEAD
+[Unreleased]: https://github.com/LayerTM/claude-ha/compare/v1.18.2...HEAD
+[1.18.2]: https://github.com/LayerTM/claude-ha/compare/v1.18.1...v1.18.2
 [1.18.1]: https://github.com/LayerTM/claude-ha/compare/v1.18.0...v1.18.1
 [1.18.0]: https://github.com/LayerTM/claude-ha/compare/v1.17.4...v1.18.0
 [1.17.4]: https://github.com/LayerTM/claude-ha/compare/v1.17.3...v1.17.4

@@ -20,6 +20,8 @@ ENGLISH: Final = {
     "write_done_bare": "Done.",
     "write_not_done": "Not done: {summary}. Failed: {failed}",
     "write_went_through": ". Went through: {went_through}",
+    "write_not_turned_on": "did not turn on",
+    "write_not_turned_off": "did not turn off",
     "target_fallback": "the target",
     "requested_change": "the requested change",
     "write_unconfirmed": (
@@ -28,7 +30,7 @@ ENGLISH: Final = {
     "proposed": "Proposed: {summary}",
     "affects": "Affects: {targets}.",
     "confirm_ask": "Confirm? (yes/no)",
-    "confirm_spoken": "{summary}. Say yes to confirm.",
+    "confirm_spoken": "{summary}. Shall I go ahead, yes or no?",
     "confirm_yes": "yes",
     "confirm_no": "no",
     "cancelled": "Cancelled.",
