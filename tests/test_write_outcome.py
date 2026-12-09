@@ -25,13 +25,19 @@ from pytest_homeassistant.test_util.aiohttp import (
 from custom_components.claude_ha import outcome
 from custom_components.claude_ha.const import CONF_AUTO_EXECUTE, DOMAIN
 from homeassistant.components import conversation
-from homeassistant.components.assist_pipeline.default_pipeline import (
-    STREAM_RESPONSE_CHARS,
-)
 from homeassistant.core import Context, HomeAssistant
 from homeassistant.helpers import entity_registry as er, intent
 
 from .conftest import TEST_BASE_URL, get_chat_session, setup_integration
+
+try:
+    from homeassistant.components.assist_pipeline.default_pipeline import (
+        STREAM_RESPONSE_CHARS,
+    )
+except ImportError:  # Home Assistant before 2026.12 kept the pipeline in one module.
+    from homeassistant.components.assist_pipeline.pipeline import (
+        STREAM_RESPONSE_CHARS,
+    )
 
 _URL = f"{TEST_BASE_URL}/api/prompt"
 _NDJSON = {"Content-Type": "application/x-ndjson"}
