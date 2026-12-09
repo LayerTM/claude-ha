@@ -1412,8 +1412,10 @@ def _parse_prompt_result(data: dict[str, Any], engine: Engine) -> PromptResult:
     proposal_raw = data.get(RESP_PROPOSAL)
     proposal: Proposal | None = None
     if isinstance(proposal_raw, dict):
+        # A summary is a phrase the replies put inside a sentence ("Done: …",
+        # "… Shall I go ahead?"), so a full stop of its own would be doubled.
         proposal = Proposal(
-            summary=str(proposal_raw.get(PROPOSAL_SUMMARY, "")),
+            summary=str(proposal_raw.get(PROPOSAL_SUMMARY, "")).strip().rstrip("."),
             intents=list(proposal_raw.get(PROPOSAL_INTENTS, []) or []),
         )
     automation_raw = data.get(RESP_AUTOMATION)

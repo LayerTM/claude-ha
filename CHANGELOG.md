@@ -24,6 +24,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - A spoken confirmation is now a question (`… Shall I go ahead, yes or no?`), so a
   voice satellite keeps listening for the answer; before, it stopped listening
   and the held action could not be confirmed by voice (#126).
+- A proposal whose summary ends with a full stop no longer gets a second one in
+  the replies and the phone notification (`… then off.. Failed: …`).
 
 ## [1.18.1] - 2026-11-26
 

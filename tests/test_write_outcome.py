@@ -245,7 +245,8 @@ async def test_voice_on_then_off_reports_the_lights_that_stayed_on(
         hass.states.async_set(DOOR_1, "on", {"friendly_name": "Front door 1"})
         hass.states.async_set(DOOR_2, "on", {"friendly_name": "Front door 2"})
 
-    _app(aioclient_mock, "Turn the front lights on, then off", intents, _home)
+    # The model's summary ends with its own full stop; the reply does not repeat it.
+    _app(aioclient_mock, "Turn the front lights on, then off.", intents, _home)
     await setup_integration(hass, mock_config_entry)
 
     result, aloud = await Satellite(hass, _agent(hass, mock_config_entry)).say(
