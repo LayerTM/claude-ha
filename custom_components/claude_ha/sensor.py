@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from datetime import datetime
 import logging
+import time
 from typing import Any
 
 from homeassistant.components.sensor import (
@@ -128,7 +129,7 @@ class _AccountLimitSync:
         self._async_add_entities = async_add_entities
         self._entry = coordinator.config_entry
         self._known: set[str] = set()
-        self._absent: dict[str, tuple[int, datetime]] = {}
+        self._absent: dict[str, tuple[int, float]] = {}
 
     def _registered_stems(self) -> set[str]:
         """Return the limit stems this entry has in the entity registry."""
@@ -166,8 +167,12 @@ class _AccountLimitSync:
                 ClaudeAccountLimitSensor(coordinator, limit) for limit in new
             )
         for stem in present:
-            self._absent.pop(stem, None)
-        now = dt_util.utcnow()
+            if stem in self._absent:
+                del self._absent[stem]
+                _LOGGER.info(
+                    "Account limit %s is reported again; its sensor is kept", stem
+                )
+        now = _monotonic()
         for stem in (self._known | self._registered_stems()) - present.keys():
             reads, since = self._absent.get(stem, (0, now))
             reads += 1
@@ -180,7 +185,10 @@ class _AccountLimitSync:
                     LIMIT_ABSENT_READS,
                     LIMIT_ABSENT_GRACE.total_seconds() // 60,
                 )
-            if reads >= LIMIT_ABSENT_READS and now - since >= LIMIT_ABSENT_GRACE:
+            if (
+                reads >= LIMIT_ABSENT_READS
+                and now - since >= LIMIT_ABSENT_GRACE.total_seconds()
+            ):
                 self._async_remove(stem)
 
     def _async_remove(self, stem: str) -> None:
@@ -194,6 +202,11 @@ class _AccountLimitSync:
         self._known.discard(stem)
         del self._absent[stem]
         _LOGGER.info("Account limit %s stayed absent; its sensor was removed", stem)
+
+
+def _monotonic() -> float:
+    """Return a clock a wall-clock jump cannot move, for the absence grace."""
+    return time.monotonic()
 
 
 def _is_limit_stem(stem: str) -> bool:

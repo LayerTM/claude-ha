@@ -11,6 +11,7 @@ import pytest
 from pytest_homeassistant.common import MockConfigEntry, async_fire_time_changed
 from pytest_homeassistant.test_util.aiohttp import AiohttpClientMocker
 
+from custom_components.claude_ha import sensor as sensor_module
 from custom_components.claude_ha.api import _parse_limits
 from custom_components.claude_ha.const import (
     CONF_ADDON_SLUG,
@@ -26,7 +27,11 @@ from custom_components.claude_ha.const import (
 from custom_components.claude_ha.sensor import _is_limit_stem
 from homeassistant.const import STATE_UNAVAILABLE
 from homeassistant.core import HomeAssistant
-from homeassistant.helpers import entity_registry as er
+from homeassistant.helpers import (
+    area_registry as ar,
+    entity_registry as er,
+    label_registry as lr,
+)
 
 from .conftest import (
     STATUS_PAYLOAD,
@@ -308,43 +313,155 @@ async def test_other_entities_are_never_touched(
     aioclient_mock: AiohttpClientMocker,
     engine: str,
 ) -> None:
-    """Only this entry's limit entities can be removed."""
+    """A removal runs, and takes only this entry's own absent limit sensor."""
     entry = _entry(engine)
+    _serve(aioclient_mock, engine, _limits(SESSION_LIMIT, WEEKLY_LIMIT))
+    await setup_integration(hass, entry)
+    # A second entry of the integration (not loaded, so nothing syncs it) owns
+    # its own session sensor, as does an entity of another domain.
+    second = _entry(engine)
+    second.add_to_hass(hass)
     other = MockConfigEntry(domain="other_domain", unique_id="other")
     other.add_to_hass(hass)
     registry = er.async_get(hass)
-    foreign = registry.async_get_or_create(
-        "sensor", DOMAIN, f"{other.entry_id}_session_limit", config_entry=other
+    sibling = registry.async_get_or_create(
+        "sensor", DOMAIN, f"{second.entry_id}_session_limit", config_entry=second
     )
-    _serve(aioclient_mock, engine, _limits(WEEKLY_LIMIT))
-    await setup_integration(hass, entry)
+    foreign = registry.async_get_or_create(
+        "sensor", "other_domain", f"{entry.entry_id}_session_limit", config_entry=other
+    )
+    own_session = _entity_id(hass, entry, "session_limit")
     own_others = {
         e.entity_id
         for e in er.async_entries_for_config_entry(registry, entry.entry_id)
-        if not _is_limit_stem(e.unique_id.removeprefix(f"{entry.entry_id}_"))
+        if e.entity_id != own_session
     }
     assert own_others
 
+    _serve(aioclient_mock, engine, _limits(WEEKLY_LIMIT))
     for _ in range(LIMIT_ABSENT_READS + 1):
         await _poll(hass, freezer)
     await _poll_after(hass, freezer, LIMIT_ABSENT_GRACE.total_seconds() / 60)
 
+    assert registry.async_get(own_session) is None
+    assert registry.async_get(sibling.entity_id) is not None
     assert registry.async_get(foreign.entity_id) is not None
     assert own_others <= {
         e.entity_id for e in er.async_entries_for_config_entry(registry, entry.entry_id)
     }
 
 
-async def test_removal_is_safe_when_the_entity_never_registered() -> None:
-    """The limit-stem shapes are exactly the ones the sensor builds."""
-    assert all(
-        _is_limit_stem(s)
-        for s in ("session_limit", "weekly_limit", "weekly_limit_fable", "limit_x")
+async def test_a_kind_back_within_the_grace_is_logged(
+    hass: HomeAssistant,
+    freezer: FrozenDateTimeFactory,
+    aioclient_mock: AiohttpClientMocker,
+    caplog: pytest.LogCaptureFixture,
+    engine: str,
+) -> None:
+    """A kind that returns inside the grace says so."""
+    entry = _entry(engine)
+    caplog.set_level(logging.INFO, logger=PACKAGE_LOGGER)
+    _serve(aioclient_mock, engine, _limits(SESSION_LIMIT, WEEKLY_LIMIT))
+    await setup_integration(hass, entry)
+    _serve(aioclient_mock, engine, _limits(WEEKLY_LIMIT))
+    await _poll(hass, freezer)
+    _serve(aioclient_mock, engine, _limits(SESSION_LIMIT, WEEKLY_LIMIT))
+    await _poll(hass, freezer)
+    assert "Account limit session_limit is reported again" in caplog.text
+
+
+async def test_the_grace_ignores_a_wall_clock_jump(
+    hass: HomeAssistant,
+    freezer: FrozenDateTimeFactory,
+    aioclient_mock: AiohttpClientMocker,
+    monkeypatch: pytest.MonkeyPatch,
+    engine: str,
+) -> None:
+    """A wall-clock leap does not shorten the grace; the monotonic clock rules."""
+    entry = _entry(engine)
+    ticks = [0.0]
+    monkeypatch.setattr(sensor_module, "_monotonic", lambda: ticks[0])
+    _serve(aioclient_mock, engine, _limits(SESSION_LIMIT, WEEKLY_LIMIT))
+    await setup_integration(hass, entry)
+    _serve(aioclient_mock, engine, _limits(WEEKLY_LIMIT))
+    for _ in range(LIMIT_ABSENT_READS):
+        await _poll_after(hass, freezer, 24 * 60)  # wall clock leaps a day per read
+    assert "session_limit" in _registered(hass, entry)
+    ticks[0] = LIMIT_ABSENT_GRACE.total_seconds()
+    await _poll(hass, freezer)
+    assert "session_limit" not in _registered(hass, entry)
+
+
+async def test_only_the_entries_own_limit_sensors_are_limit_stems(
+    hass: HomeAssistant,
+    aioclient_mock: AiohttpClientMocker,
+    engine: str,
+) -> None:
+    """Every non-limit sensor the entry registers is outside the limit stems."""
+    entry = _entry(engine)
+    _serve(aioclient_mock, engine, _limits(SESSION_LIMIT, WEEKLY_LIMIT))
+    await setup_integration(hass, entry)
+    registry = er.async_get(hass)
+    prefix = f"{entry.entry_id}_"
+    stems = {
+        e.unique_id.removeprefix(prefix)
+        for e in er.async_entries_for_config_entry(registry, entry.entry_id)
+        if e.domain == "sensor"
+    }
+    limit = {s for s in stems if _is_limit_stem(s)}
+    assert limit == {"session_limit", "weekly_limit"}
+    assert stems - limit
+
+
+async def test_a_recreated_sensor_keeps_what_the_user_set(
+    hass: HomeAssistant,
+    freezer: FrozenDateTimeFactory,
+    aioclient_mock: AiohttpClientMocker,
+    engine: str,
+) -> None:
+    """Measure what the registry restores when a removed sensor is created again."""
+    entry = _entry(engine)
+    _serve(aioclient_mock, engine, _limits(SESSION_LIMIT, WEEKLY_LIMIT))
+    await setup_integration(hass, entry)
+    registry = er.async_get(hass)
+    area = ar.async_get(hass).async_create("Office")
+    label = lr.async_get(hass).async_create("Mine")
+    eid = _entity_id(hass, entry, "session_limit")
+    registry.async_update_entity(
+        eid,
+        new_entity_id="sensor.my_five_hour",
+        name="My five hour",
+        icon="mdi:star",
+        area_id=area.id,
+        labels={label.label_id},
+        hidden_by=er.RegistryEntryHider.USER,
+        disabled_by=er.RegistryEntryDisabler.USER,
     )
-    assert not any(
-        _is_limit_stem(s)
-        for s in ("status", "chat_health", "budget", "usage", "prompt_api_cost")
+    before = registry.async_get("sensor.my_five_hour")
+
+    _serve(aioclient_mock, engine, _limits(WEEKLY_LIMIT))
+    for _ in range(LIMIT_ABSENT_READS + 1):
+        await _poll(hass, freezer)
+    await _poll_after(hass, freezer, LIMIT_ABSENT_GRACE.total_seconds() / 60)
+    assert registry.async_get("sensor.my_five_hour") is None
+
+    _serve(aioclient_mock, engine, _limits(SESSION_LIMIT, WEEKLY_LIMIT))
+    await _poll(hass, freezer)
+    after = registry.async_get(
+        registry.async_get_entity_id(
+            "sensor", DOMAIN, f"{entry.entry_id}_session_limit"
+        )
     )
+    kept = {
+        "entity_id": (before.entity_id, after.entity_id),
+        "name": (before.name, after.name),
+        "icon": (before.icon, after.icon),
+        "area_id": (before.area_id, after.area_id),
+        "labels": (before.labels, after.labels),
+        "hidden_by": (before.hidden_by, after.hidden_by),
+        "disabled_by": (before.disabled_by, after.disabled_by),
+    }
+    assert all(was == now for was, now in kept.values())
 
 
 def test_the_parser_says_why_it_drops_a_limit(
