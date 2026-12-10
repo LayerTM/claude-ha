@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from datetime import datetime
+import logging
 from typing import Any
 
 from homeassistant.components.sensor import (
@@ -12,6 +13,7 @@ from homeassistant.components.sensor import (
 )
 from homeassistant.const import PERCENTAGE, EntityCategory
 from homeassistant.core import HomeAssistant, callback
+from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
 from homeassistant.util import dt as dt_util, slugify
@@ -19,6 +21,9 @@ from homeassistant.util import dt as dt_util, slugify
 from .api import AccountLimit
 from .const import (
     CHAT_HEALTH_DEGRADED_RATE,
+    DOMAIN,
+    LIMIT_ABSENT_GRACE,
+    LIMIT_ABSENT_READS,
     LIMIT_KIND_SESSION,
     LIMIT_KIND_WEEKLY_ALL,
     LIMIT_KIND_WEEKLY_SCOPED,
@@ -38,6 +43,8 @@ from .coordinator import (
 )
 from .entity import build_device_info
 from .health import evaluate as evaluate_health
+
+_LOGGER = logging.getLogger(__name__)
 
 # Read-only sensors fed by coordinators; no outbound writes to serialize.
 PARALLEL_UPDATES = 0
@@ -83,35 +90,120 @@ def _async_add_account_limits(
     coordinator: ClaudeAccountLimitsCoordinator,
     async_add_entities: AddConfigEntryEntitiesCallback,
 ) -> None:
-    """Create one sensor per limit the account reports, as limits appear.
+    """Keep one sensor per limit the account reports, following its plan.
 
-    The set is not fixed — kinds and scoped models come and go upstream — so the
-    entities are built from the data rather than from a hardcoded list. An
-    account with no limits at all (an API-key app) therefore gets no entity,
-    so nothing empty is added to a dashboard for it. A limit that later stops
-    being reported leaves its sensor unavailable rather than removing an entity
-    the user may already have placed somewhere.
+    The set is not fixed: a subscription with a five-hour window, one with only
+    a weekly window, and one with per-model weekly windows report different
+    kinds, and an account's kinds change when its plan does. The entities are
+    built from the data rather than from a hardcoded list, so an account with no
+    limits at all (an API-key app) gets none. A kind that stops being reported is
+    removed once it has stayed away long enough (see ``_AccountLimitSync``).
     """
-    known: set[str] = set()
+    sync = _AccountLimitSync(coordinator, async_add_entities)
+    coordinator.config_entry.async_on_unload(
+        coordinator.async_add_listener(sync.async_update)
+    )
+    sync.async_update()
+
+
+class _AccountLimitSync:
+    """Create limit sensors as kinds appear and remove them once a kind is gone.
+
+    A kind absent from successful reads is removed from the entity registry after
+    ``LIMIT_ABSENT_READS`` consecutive reads AND ``LIMIT_ABSENT_GRACE`` of time,
+    both, so one glitch or one quick poll never removes a sensor. A failed read
+    neither counts nor resets the count. The count is in memory: after a restart
+    it starts again, so an entity restored for a kind the account no longer has
+    is removed one grace later. A kind that comes back is created again from the
+    same unique id, so its entity id and the dashboards that use it return.
+    """
+
+    def __init__(
+        self,
+        coordinator: ClaudeAccountLimitsCoordinator,
+        async_add_entities: AddConfigEntryEntitiesCallback,
+    ) -> None:
+        """Init tracking for one config entry's limit sensors."""
+        self._coordinator = coordinator
+        self._async_add_entities = async_add_entities
+        self._entry = coordinator.config_entry
+        self._known: set[str] = set()
+        self._absent: dict[str, tuple[int, datetime]] = {}
+
+    def _registered_stems(self) -> set[str]:
+        """Return the limit stems this entry has in the entity registry."""
+        prefix = f"{self._entry.entry_id}_"
+        registry = er.async_get(self._coordinator.hass)
+        return {
+            entity.unique_id.removeprefix(prefix)
+            for entity in er.async_entries_for_config_entry(
+                registry, self._entry.entry_id
+            )
+            if entity.domain == "sensor"
+            and entity.unique_id.startswith(prefix)
+            and _is_limit_stem(entity.unique_id.removeprefix(prefix))
+        }
 
     @callback
-    def _async_add_new() -> None:
+    def async_update(self) -> None:
+        """Apply one successful read: add new kinds, age or remove absent ones."""
+        coordinator = self._coordinator
         result = coordinator.data
-        if not result:
+        if not coordinator.last_update_success or result is None:
             return
         # Keyed by the same identity the unique id is built from: upstream may
         # change a model's capitalisation, and two spellings that slug to one id
         # are one sensor, not a second entity claiming an id that is taken.
-        new = [limit for limit in result.limits if _limit_key(limit) not in known]
-        known.update(_limit_key(limit) for limit in new)
-        async_add_entities(
-            ClaudeAccountLimitSensor(coordinator, limit) for limit in new
-        )
+        present = {_limit_key(limit): limit for limit in result.limits}
+        new = [limit for stem, limit in present.items() if stem not in self._known]
+        for limit in new:
+            self._known.add(_limit_key(limit))
+            _LOGGER.info(
+                "Account limit %s is reported; adding its sensor", _limit_key(limit)
+            )
+        if new:
+            self._async_add_entities(
+                ClaudeAccountLimitSensor(coordinator, limit) for limit in new
+            )
+        for stem in present:
+            self._absent.pop(stem, None)
+        now = dt_util.utcnow()
+        for stem in (self._known | self._registered_stems()) - present.keys():
+            reads, since = self._absent.get(stem, (0, now))
+            reads += 1
+            self._absent[stem] = (reads, since)
+            if reads == 1:
+                _LOGGER.info(
+                    "Account limit %s is no longer reported; its sensor is removed"
+                    " after %d reads over %d minutes if it stays away",
+                    stem,
+                    LIMIT_ABSENT_READS,
+                    LIMIT_ABSENT_GRACE.total_seconds() // 60,
+                )
+            if reads >= LIMIT_ABSENT_READS and now - since >= LIMIT_ABSENT_GRACE:
+                self._async_remove(stem)
 
-    coordinator.config_entry.async_on_unload(
-        coordinator.async_add_listener(_async_add_new)
+    def _async_remove(self, stem: str) -> None:
+        """Remove one absent kind's entity so a later return creates it afresh."""
+        registry = er.async_get(self._coordinator.hass)
+        entity_id = registry.async_get_entity_id(
+            "sensor", DOMAIN, f"{self._entry.entry_id}_{stem}"
+        )
+        if entity_id is not None:
+            registry.async_remove(entity_id)
+        self._known.discard(stem)
+        del self._absent[stem]
+        _LOGGER.info("Account limit %s stayed absent; its sensor was removed", stem)
+
+
+def _is_limit_stem(stem: str) -> bool:
+    """Return whether a unique-id stem belongs to an account-limit sensor.
+
+    The shapes ``_limit_identity`` builds; no other sensor of the entry has one.
+    """
+    return stem in ("session_limit", "weekly_limit") or stem.startswith(
+        ("weekly_limit_", "limit_")
     )
-    _async_add_new()
 
 
 def _limit_key(limit: AccountLimit) -> str:

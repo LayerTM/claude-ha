@@ -15,6 +15,7 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from http import HTTPStatus
 import json
+import logging
 import math
 import re
 from typing import Any, Final, NoReturn, TypedDict
@@ -116,6 +117,8 @@ from .const import (
     refused_key,
 )
 from .engines import LEGACY_ENGINE, Engine
+
+_LOGGER = logging.getLogger(__name__)
 
 # The English text of the ``unknown`` exception translation, for when no
 # translation can be loaded (a test holds the two equal).
@@ -1119,10 +1122,19 @@ def _parse_limits(raw: Any) -> tuple[AccountLimit, ...]:
     limits: list[AccountLimit] = []
     for item in raw:
         if not isinstance(item, dict):
+            _LOGGER.debug("Dropping a limit entry that is not an object: %r", item)
             continue
         kind = item.get(LIMIT_KIND)
         percent = _percent(item.get(LIMIT_PERCENT))
         if not isinstance(kind, str) or not kind or percent is None:
+            _LOGGER.debug(
+                "Dropping limit kind=%r model=%r: %s",
+                kind,
+                item.get(LIMIT_MODEL),
+                "unusable kind"
+                if not isinstance(kind, str) or not kind
+                else "unusable percentage",
+            )
             continue
         severity = item.get(LIMIT_SEVERITY)
         model = item.get(LIMIT_MODEL)

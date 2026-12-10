@@ -263,6 +263,11 @@ LIMIT_RESETS_AT: Final = "resets_at"
 LIMIT_MODEL: Final = "model"
 # The kinds the contract names today. The list is NOT closed — new kinds and new
 # scoped models appear upstream, so anything else is still shown, named by itself.
+# A limit kind absent from successful reads loses its sensor only after BOTH this
+# many consecutive reads and this much time, so one glitch or one quick poll
+# never removes it.
+LIMIT_ABSENT_READS: Final = 3
+LIMIT_ABSENT_GRACE: Final = timedelta(minutes=60)
 LIMIT_KIND_SESSION: Final = "session"
 LIMIT_KIND_WEEKLY_ALL: Final = "weekly_all"
 LIMIT_KIND_WEEKLY_SCOPED: Final = "weekly_scoped"

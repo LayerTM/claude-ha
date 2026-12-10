@@ -408,9 +408,13 @@ the device's main controls by default.
   model the account limits separately (e.g.
   `sensor.claude_code_weekly_limit_fable`). Each reads 0-100 %, with `resets_at`,
   `severity` and `kind` as attributes. The sensors are built from what the account
-  reports, so a new limit appears on its own and one that stops being reported
-  goes unavailable rather than disappearing. Accounts signed in with an API key
-  have no such limits and get no sensors at all. Needs an app that provides
+  reports, so they follow the subscription: a plan with a five-hour window gets a
+  Session limit, a plan with only a weekly window gets none, and a new limit
+  appears on its own. A limit that stops being reported shows as unavailable and
+  its sensor is removed once it has stayed away for at least three reads and an
+  hour; it is created again, with the same entity id, if the limit returns.
+  Accounts signed in with an API key have no such limits and get no sensors at
+  all. Needs an app that provides
   account limits; older ones simply don't create these sensors.
 - **Check Claude health** (`button.claude_code_check_claude_health`) — runs the
   deeper probe described under [Health checks](#health-checks) on demand. With

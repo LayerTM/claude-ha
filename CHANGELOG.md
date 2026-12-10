@@ -6,6 +6,17 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Fixed
+
+- The account-limit sensors follow the subscription's windows, for Claude and
+  Codex alike. A plan without a five-hour window (weekly only) no longer keeps a
+  Session limit sensor that stays unavailable forever: a limit that stays absent
+  from successful reads for at least three reads and an hour has its sensor
+  removed, and it is created again with the same entity id if the limit returns.
+  A failed read neither counts nor resets the wait. The integration now logs when
+  a limit appears, goes absent and is removed, and, at debug level, why a limit
+  entry in a report was dropped.
+
 ## [1.18.2] - 2026-12-09
 
 ### Fixed
