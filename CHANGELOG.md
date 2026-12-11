@@ -6,6 +6,12 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Fixed
+
+- `claude_ha.setup_voice` waits (up to a minute) for a busy Supervisor — one that
+  is still starting, restoring a backup or migrating — instead of failing at
+  once when it answers "not ready, please try again later".
+
 ## [1.19.0] - 2026-12-10
 
 ### Fixed
