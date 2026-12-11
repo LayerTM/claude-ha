@@ -7,7 +7,11 @@ from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock
 
-from aiohasupervisor import SupervisorError
+from aiohasupervisor import (
+    SupervisorBadRequestError,
+    SupervisorError,
+    SupervisorServiceUnavailableError,
+)
 import pytest
 from pytest_homeassistant.common import MockConfigEntry
 
@@ -155,6 +159,76 @@ async def test_ensure_addon_wraps_error(
 
     with pytest.raises(HomeAssistantError):
         await voice._async_ensure_addon(hass, WHISPER_ADDON_SLUG, "Whisper", {})
+
+
+def _busy_error() -> AddonError:
+    """Return the error the add-on manager raises while Supervisor answers 503."""
+    err = AddonError("Failed to start the Whisper app: Supervisor is not ready")
+    err.__cause__ = SupervisorServiceUnavailableError(
+        "Supervisor is not ready to perform this operation, please try again later"
+    )
+    return err
+
+
+async def test_ensure_addon_waits_out_a_busy_supervisor(
+    hass: HomeAssistant, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A 503 while Supervisor is busy is retried until the call goes through."""
+    monkeypatch.setattr(voice, "_BUSY_RETRY_INTERVAL", 0)
+    manager = MagicMock()
+    manager.async_get_addon_info = AsyncMock(
+        return_value=make_addon_info(AddonState.NOT_RUNNING)
+    )
+    manager.async_set_addon_options = AsyncMock()
+    manager.async_start_addon = AsyncMock(
+        side_effect=[_busy_error(), _busy_error(), None]
+    )
+    monkeypatch.setattr(voice, "get_addon_manager", lambda _h, _s, _n: manager)
+
+    await voice._async_ensure_addon(hass, WHISPER_ADDON_SLUG, "Whisper", {})
+
+    assert manager.async_start_addon.await_count == 3
+
+
+async def test_ensure_addon_gives_up_on_a_busy_supervisor(
+    hass: HomeAssistant, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A Supervisor that stays busy past the bound ends in the same error as before."""
+    monkeypatch.setattr(voice, "_BUSY_RETRY_INTERVAL", 0.01)
+    monkeypatch.setattr(voice, "_BUSY_RETRY_SECONDS", 0.05)
+    manager = MagicMock()
+    manager.async_get_addon_info = AsyncMock(
+        return_value=make_addon_info(AddonState.NOT_RUNNING)
+    )
+    manager.async_set_addon_options = AsyncMock()
+    manager.async_start_addon = AsyncMock(side_effect=[_busy_error() for _ in range(9)])
+    monkeypatch.setattr(voice, "get_addon_manager", lambda _h, _s, _n: manager)
+
+    with pytest.raises(HomeAssistantError) as raised:
+        await voice._async_ensure_addon(hass, WHISPER_ADDON_SLUG, "Whisper", {})
+
+    assert raised.value.translation_key == "voice_addon_failed"
+    assert 1 < manager.async_start_addon.await_count < 10
+
+
+async def test_ensure_addon_does_not_retry_a_real_failure(
+    hass: HomeAssistant, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Only the busy state is retried: a rejected request fails at once."""
+    monkeypatch.setattr(voice, "_BUSY_RETRY_INTERVAL", 0)
+    err = AddonError("Failed to set the Whisper app options: bad option")
+    err.__cause__ = SupervisorBadRequestError("bad option")
+    manager = MagicMock()
+    manager.async_get_addon_info = AsyncMock(
+        return_value=make_addon_info(AddonState.NOT_RUNNING)
+    )
+    manager.async_set_addon_options = AsyncMock(side_effect=err)
+    monkeypatch.setattr(voice, "get_addon_manager", lambda _h, _s, _n: manager)
+
+    with pytest.raises(HomeAssistantError):
+        await voice._async_ensure_addon(hass, WHISPER_ADDON_SLUG, "Whisper", {})
+
+    manager.async_set_addon_options.assert_awaited_once()
 
 
 async def test_setup_pipeline_twice_reuses_the_pipeline(
