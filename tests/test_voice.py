@@ -119,7 +119,11 @@ async def test_ensure_addon_installs_configures_starts(
     monkeypatch.setattr(voice, "get_addon_manager", lambda _h, _s, _n: manager)
 
     await voice._async_ensure_addon(
-        hass, WHISPER_ADDON_SLUG, "Whisper", {"model": "small-int8"}
+        hass,
+        WHISPER_ADDON_SLUG,
+        "Whisper",
+        {"model": "small-int8"},
+        voice._busy_deadline(),
     )
 
     manager.async_install_addon.assert_awaited_once()
@@ -143,7 +147,9 @@ async def test_ensure_addon_already_running(
     manager.async_start_addon = AsyncMock()
     monkeypatch.setattr(voice, "get_addon_manager", lambda _h, _s, _n: manager)
 
-    await voice._async_ensure_addon(hass, PIPER_ADDON_SLUG, "Piper", {"voice": "x"})
+    await voice._async_ensure_addon(
+        hass, PIPER_ADDON_SLUG, "Piper", {"voice": "x"}, voice._busy_deadline()
+    )
 
     manager.async_install_addon.assert_not_awaited()
     manager.async_start_addon.assert_not_awaited()
@@ -158,7 +164,9 @@ async def test_ensure_addon_wraps_error(
     monkeypatch.setattr(voice, "get_addon_manager", lambda _h, _s, _n: manager)
 
     with pytest.raises(HomeAssistantError):
-        await voice._async_ensure_addon(hass, WHISPER_ADDON_SLUG, "Whisper", {})
+        await voice._async_ensure_addon(
+            hass, WHISPER_ADDON_SLUG, "Whisper", {}, voice._busy_deadline()
+        )
 
 
 def _busy_error() -> AddonError:
@@ -185,7 +193,9 @@ async def test_ensure_addon_waits_out_a_busy_supervisor(
     )
     monkeypatch.setattr(voice, "get_addon_manager", lambda _h, _s, _n: manager)
 
-    await voice._async_ensure_addon(hass, WHISPER_ADDON_SLUG, "Whisper", {})
+    await voice._async_ensure_addon(
+        hass, WHISPER_ADDON_SLUG, "Whisper", {}, voice._busy_deadline()
+    )
 
     assert manager.async_start_addon.await_count == 3
 
@@ -205,7 +215,9 @@ async def test_ensure_addon_gives_up_on_a_busy_supervisor(
     monkeypatch.setattr(voice, "get_addon_manager", lambda _h, _s, _n: manager)
 
     with pytest.raises(HomeAssistantError) as raised:
-        await voice._async_ensure_addon(hass, WHISPER_ADDON_SLUG, "Whisper", {})
+        await voice._async_ensure_addon(
+            hass, WHISPER_ADDON_SLUG, "Whisper", {}, voice._busy_deadline()
+        )
 
     assert raised.value.translation_key == "voice_addon_failed"
     assert 1 < manager.async_start_addon.await_count < 10
@@ -226,9 +238,53 @@ async def test_ensure_addon_does_not_retry_a_real_failure(
     monkeypatch.setattr(voice, "get_addon_manager", lambda _h, _s, _n: manager)
 
     with pytest.raises(HomeAssistantError):
-        await voice._async_ensure_addon(hass, WHISPER_ADDON_SLUG, "Whisper", {})
+        await voice._async_ensure_addon(
+            hass, WHISPER_ADDON_SLUG, "Whisper", {}, voice._busy_deadline()
+        )
 
     manager.async_set_addon_options.assert_awaited_once()
+
+
+async def test_busy_budget_is_shared_by_both_apps(
+    hass: HomeAssistant, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Whisper and Piper draw on one busy budget: the second fails at the deadline."""
+    monkeypatch.setattr(voice, "_BUSY_RETRY_INTERVAL", 0.01)
+    monkeypatch.setattr(voice, "_BUSY_RETRY_SECONDS", 0.05)
+    monkeypatch.setattr(
+        voice, "_async_addon_hosts", AsyncMock(return_value=frozenset({"h"}))
+    )
+    monkeypatch.setattr(voice, "_async_wait_for_engine", AsyncMock())
+    managers: dict[str, MagicMock] = {}
+
+    def _manager(_h: Any, slug: str, _n: str) -> MagicMock:
+        manager = managers.setdefault(slug, MagicMock())
+        manager.async_get_addon_info = AsyncMock(
+            return_value=make_addon_info(AddonState.NOT_RUNNING)
+        )
+        manager.async_set_addon_options = AsyncMock()
+        manager.async_start_addon = AsyncMock(
+            side_effect=[_busy_error() for _ in range(4)] + [None]
+            if slug == WHISPER_ADDON_SLUG
+            else [_busy_error() for _ in range(50)]
+        )
+        return manager
+
+    monkeypatch.setattr(voice, "get_addon_manager", _manager)
+
+    with pytest.raises(HomeAssistantError) as raised:
+        await voice.async_setup_voice_pipeline(
+            hass,
+            "conversation.claude",
+            language="en",
+            whisper_model=None,
+            piper_voice="v",
+            pipeline_name="p",
+        )
+
+    assert raised.value.translation_placeholders["addon"] == PIPER_ADDON_SLUG
+    # Whisper spent most of the budget; a budget of its own gives Piper ~5 tries.
+    assert managers[PIPER_ADDON_SLUG].async_start_addon.await_count <= 2
 
 
 async def test_setup_pipeline_twice_reuses_the_pipeline(
@@ -239,7 +295,11 @@ async def test_setup_pipeline_twice_reuses_the_pipeline(
     _install_pipeline_store(hass, captured)
 
     async def _fake_ensure(
-        _hass: HomeAssistant, slug: str, _name: str, _options: dict[str, Any]
+        _hass: HomeAssistant,
+        slug: str,
+        _name: str,
+        _options: dict[str, Any],
+        _deadline: float,
     ) -> None:
         if slug == WHISPER_ADDON_SLUG:
             _register_wyoming(hass, "stt", "faster_whisper", WHISPER_ADDON_SLUG)
@@ -292,7 +352,11 @@ async def test_setup_pipeline_full(
     _install_pipeline_store(hass, captured)
 
     async def _fake_ensure(
-        _hass: HomeAssistant, slug: str, _name: str, _options: dict[str, Any]
+        _hass: HomeAssistant,
+        slug: str,
+        _name: str,
+        _options: dict[str, Any],
+        _deadline: float,
     ) -> None:
         if slug == WHISPER_ADDON_SLUG:
             _register_wyoming(hass, "stt", "faster_whisper", WHISPER_ADDON_SLUG)
@@ -377,7 +441,11 @@ async def test_setup_pipeline_sends_a_model_only_when_given(
     sent: dict[str, dict[str, Any]] = {}
 
     async def _record(
-        _hass: HomeAssistant, slug: str, _name: str, options: dict[str, Any]
+        _hass: HomeAssistant,
+        slug: str,
+        _name: str,
+        options: dict[str, Any],
+        _deadline: float,
     ) -> None:
         sent[slug] = options
 
@@ -426,7 +494,11 @@ async def test_setup_pipeline_confirms_only_its_own_discoveries(
     monkeypatch.setattr(hass.config_entries, "flow", fake)
 
     async def _ensure(
-        _hass: HomeAssistant, slug: str, _name: str, _options: dict[str, Any]
+        _hass: HomeAssistant,
+        slug: str,
+        _name: str,
+        _options: dict[str, Any],
+        _deadline: float,
     ) -> None:
         if slug == PIPER_ADDON_SLUG:
             pending.extend(
@@ -499,7 +571,11 @@ async def _setup_voice(hass: HomeAssistant) -> VoiceSetupResult:
 
 
 async def _noop_ensure(
-    _hass: HomeAssistant, _slug: str, _name: str, _options: dict[str, Any]
+    _hass: HomeAssistant,
+    _slug: str,
+    _name: str,
+    _options: dict[str, Any],
+    _deadline: float,
 ) -> None:
     return None
 
@@ -615,7 +691,11 @@ async def test_setup_pipeline_engine_timeout(
     monkeypatch.setattr(voice, "ENGINE_DISCOVERY_TIMEOUT", 0.01)
 
     async def _noop(
-        _hass: HomeAssistant, _slug: str, _name: str, _options: dict[str, Any]
+        _hass: HomeAssistant,
+        _slug: str,
+        _name: str,
+        _options: dict[str, Any],
+        _deadline: float,
     ) -> None:
         return None
 
@@ -640,7 +720,11 @@ async def test_setup_pipeline_without_assist_pipeline(
     hass.data.pop(ASSIST_PIPELINE_DATA, None)
 
     async def _fake_ensure(
-        _hass: HomeAssistant, slug: str, _name: str, _options: dict[str, Any]
+        _hass: HomeAssistant,
+        slug: str,
+        _name: str,
+        _options: dict[str, Any],
+        _deadline: float,
     ) -> None:
         domain = "stt" if slug == WHISPER_ADDON_SLUG else "tts"
         _register_wyoming(hass, domain, f"engine_{domain}", slug)
@@ -816,7 +900,7 @@ async def test_ensure_addon_names_third_party_managers(
         manager.async_set_addon_options = AsyncMock()
         created = MagicMock(return_value=manager)
         monkeypatch.setattr("custom_components.claude_ha.addon.AddonManager", created)
-        await voice._async_ensure_addon(hass, slug, name, {})
+        await voice._async_ensure_addon(hass, slug, name, {}, voice._busy_deadline())
         assert created.call_args.args[2:] == (name, slug)
 
 
@@ -999,7 +1083,11 @@ async def test_setup_pipeline_checks_a_discovery_made_by_starting_the_addon(
         configured.append(flow_id)
 
     async def _ensure_starts_and_discovers(
-        _hass: HomeAssistant, slug: str, _name: str, _options: dict[str, Any]
+        _hass: HomeAssistant,
+        slug: str,
+        _name: str,
+        _options: dict[str, Any],
+        _deadline: float,
     ) -> None:
         if slug == WHISPER_ADDON_SLUG:
             pending.append(_flow("on-start", WHISPER_ADDON_SLUG))
