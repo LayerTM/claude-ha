@@ -6,11 +6,13 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [1.19.1] - 2026-12-17
+
 ### Fixed
 
 - `claude_ha.setup_voice` waits (up to a minute) for a busy Supervisor — one that
   is still starting, restoring a backup or migrating — instead of failing at
-  once when it answers "not ready, please try again later".
+  once when it answers "not ready, please try again later" (#131).
 
 ## [1.19.0] - 2026-12-10
 
@@ -931,7 +933,8 @@ Initial release.
 - Full test suite (100% coverage), strict typing, and CI running hassfest, HACS
   validation, ruff, mypy, pytest and a secret scan.
 
-[Unreleased]: https://github.com/LayerTM/claude-ha/compare/v1.19.0...HEAD
+[Unreleased]: https://github.com/LayerTM/claude-ha/compare/v1.19.1...HEAD
+[1.19.1]: https://github.com/LayerTM/claude-ha/compare/v1.19.0...v1.19.1
 [1.19.0]: https://github.com/LayerTM/claude-ha/compare/v1.18.2...v1.19.0
 [1.18.2]: https://github.com/LayerTM/claude-ha/compare/v1.18.1...v1.18.2
 [1.18.1]: https://github.com/LayerTM/claude-ha/compare/v1.18.0...v1.18.1
