@@ -176,9 +176,9 @@ _OPTIONS_OLD = {
         "is confirmed first."
     ),
     "component.claude_ha.options.step.init.data_description.camera_vision": (
-        "When on, a clearly visual question (e.g. 'who's at the door?') may "
-        "send one snapshot of an Assist-exposed camera to Claude. Off by "
-        "default; snapshots are more sensitive than state."
+        "When on, Claude may look at a camera you have exposed to Assist to "
+        "answer a question (e.g. 'who's at the door?'), which sends it a "
+        "snapshot. Off by default; snapshots are more sensitive than state."
     ),
 }
 

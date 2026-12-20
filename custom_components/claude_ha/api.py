@@ -71,6 +71,7 @@ from .const import (
     PROPOSAL_INTENTS,
     PROPOSAL_SUMMARY,
     REASON_AUTH_EXPIRED,
+    REQUEST_CAMERAS,
     REQUEST_CONFIRMATION,
     REQUEST_CONVERSATION_ID,
     REQUEST_EDIT_AUTOMATION,
@@ -754,6 +755,11 @@ class ClaudeClient:
         return self.accepts(REQUEST_MEMORY, listed_only=True)
 
     @property
+    def supports_cameras(self) -> bool:
+        """Whether the connected app lists ``cameras`` among its request fields."""
+        return self.accepts(REQUEST_CAMERAS, listed_only=True)
+
+    @property
     def supports_web(self) -> bool:
         """Whether the connected app lists web answers among its request fields."""
         return self.accepts(REQUEST_WEB, listed_only=True)
@@ -973,6 +979,7 @@ class ClaudeClient:
         surface: str | None = None,
         edit_automation: dict[str, Any] | None = None,
         memory: list[MemoryItem] | None = None,
+        cameras: list[dict[str, str]] | None = None,
     ) -> AsyncIterator[StreamDelta | PromptResult]:
         """Stream a read: yield text deltas, then one final ``PromptResult``.
 
@@ -983,6 +990,8 @@ class ClaudeClient:
         authoritative ``PromptResult`` (its proposal drives auto/confirm).
         ``edit_automation`` is the current config of an automation to modify.
         ``memory`` is the remembered facts to send (only when non-empty).
+        ``cameras`` are the cameras the model may look at; an empty list is not
+        sent, and the list never travels with ``image_entity``.
         Each optional field is sent only if the app accepts it (see
         :meth:`accepts`).
         """
@@ -1000,6 +1009,8 @@ class ClaudeClient:
         # suggest the first one; only an absent key means it may not.
         if memory is not None and self.supports_memory:
             payload[REQUEST_MEMORY] = memory
+        if cameras and self.supports_cameras:
+            payload[REQUEST_CAMERAS] = cameras
         headers = self._auth_headers
         if caller:
             headers[HEADER_CALLER] = caller

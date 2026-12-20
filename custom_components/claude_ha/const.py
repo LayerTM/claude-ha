@@ -148,6 +148,12 @@ STREAM_ERROR: Final = "error"
 # app fetches, downscales and lets Claude see. Only ever an Assist-exposed
 # camera; the integration passes the entity_id, never a path.
 REQUEST_IMAGE_ENTITY: Final = "image_entity"
+# The cameras the model may look at, [{entity_id, name, area?}], on reads only and
+# never together with image_entity. Listed only, like memory: an app that takes it
+# says so in STATUS_REQUEST_FIELDS. The bounds are the contract's.
+REQUEST_CAMERAS: Final = "cameras"
+MAX_CAMERAS: Final = 32
+MAX_CAMERA_LABEL_CHARS: Final = 80
 # Optional HA conversation language (e.g. "uk"/"en"/"pl") so the app can localize
 # its server-authored messages (the degraded-read apology, the budget notice). Purely
 # additive: an app that doesn't read it — or a missing value — falls back to English.

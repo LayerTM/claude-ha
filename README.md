@@ -49,7 +49,7 @@ cloud directly.**
 | 💬 **Conversation agent** | Talk to Claude from HA Assist — replies stream in live, it acts on benign requests immediately and confirms important ones (judged per action). |
 | 🧠 **Memory between conversations** | Ask it to remember a fact ("my room is the office") and it keeps it for later conversations — saved only after your yes. |
 | 🌐 **Web answers** | Optionally, a separate "(web)" Assist agent answers from the web alone — no view of your home, no actions. Off by default. |
-| 👁️ **Camera vision** | Optionally, a visual question ("who's at the door?") sends one snapshot of an Assist-exposed camera to Claude. Off by default. |
+| 👁️ **Camera vision** | Optionally, a visual question ("who's at the door?") lets Claude look at an Assist-exposed camera. Off by default. |
 | 🗨️ **Dashboard chat card** | A bundled Lovelace card to chat with Claude and Apply/Dismiss its suggestions. |
 | ⚙️ **`claude_ha.ask` action** | Send a prompt to Claude from automations, optionally confirming changes via a phone notification. |
 | 📟 **Sensors** | App readiness, active model, and Claude token usage + prompt-API cost. |
@@ -213,12 +213,17 @@ shows what it would do and which entities it affects, and waits for your
 > list is the outer ceiling; the per-action classifier is the inner gate.
 
 **Camera vision** (opt-in, off by default; app ≥ 1.17.0). Turn on *Let Claude
-look at cameras* in the options and a clearly visual question — "who's at the
-door?", "look at the backyard camera" — sends **one** snapshot to Claude. Only a
-camera you have exposed to Assist is ever sent, only when the message is visual
-and exactly one camera resolves (by name, area or floor); it never guesses
-between cameras. The app fetches and downscales the snapshot itself; the
-integration passes only the entity id.
+look at cameras* in the options. Only cameras you have exposed to Assist can ever
+be seen. The app fetches and downscales each snapshot itself; the integration
+passes ids, names and areas, never images.
+
+- **With an app that accepts a camera list**, each question in chat or voice
+  carries the exposed cameras (entity id, name with aliases, area; one per
+  physical camera, at most the first 32 by name). Claude decides whether it needs
+  to look, in any language, and at which camera.
+- **With an older app**, only a clearly visual question — "who's at the door?",
+  "look at the backyard camera" — sends **one** snapshot, and only when exactly
+  one camera resolves (by name, area or floor); it never guesses between cameras.
 
 **Web answers** (opt-in, off by default; needs an app release that supports
 them, switched on in the app's options). Turn on *Answer from the web
@@ -543,8 +548,9 @@ does the least it can.
   deny-by-default; state changes require explicit, scoped, confirmed intents.
 - **What leaves Home Assistant.** The integration sends these to the local app:
   your message, the conversation id, the language, which surface it came from, the facts you chose
-  to remember, and — only if you turned on camera vision — the id of the camera
-  to look at. The integration itself attaches no entity states. The app then sends
+  to remember, and — only if you turned on camera vision — the ids, names and
+  areas of the cameras exposed to Assist (an older app gets only the id of the
+  camera to look at). The integration itself attaches no entity states. The app then sends
   the prompt to Claude (Anthropic) to answer it.
   Claude reads and controls only the entities you have exposed to Assist, and
   anything that changes state waits for your `yes` unless it is judged benign.

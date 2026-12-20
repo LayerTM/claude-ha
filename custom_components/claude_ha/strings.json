@@ -83,7 +83,7 @@
         "data_description": {
           "auto_execute": "When on, {engine} carries out low-risk requests from chat immediately and only asks you to confirm important ones. When off, every change is confirmed first.",
           "critical_entities": "Entities that always require confirmation, on top of the automatic per-action risk checks.",
-          "camera_vision": "When on, a clearly visual question (e.g. 'who's at the door?') may send one snapshot of an Assist-exposed camera to {engine}. Off by default; snapshots are more sensitive than state.",
+          "camera_vision": "When on, {engine} may look at a camera you have exposed to Assist to answer a question (e.g. 'who's at the door?'), which sends it a snapshot. Off by default; snapshots are more sensitive than state.",
           "memory": "When on, {engine} can keep short facts you ask it to remember ('remember that my room is the office') and uses them in later conversations. Each fact is saved only after you confirm it.",
           "web_answers": "When on, a second Assist agent, \"(web)\", answers questions from the web alone. It never sees your home, remembers nothing and cannot act on anything; your home agent never uses the web. Needs web answers switched on in the app's options."
         }

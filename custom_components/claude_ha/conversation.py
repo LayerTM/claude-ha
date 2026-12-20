@@ -69,7 +69,7 @@ from .memory import async_may_edit_household
 from .outcome import WriteWatch
 from .replies import Words, async_words
 from .risk import is_auto_ok
-from .vision import resolve_camera
+from .vision import list_cameras, resolve_camera
 from .web import async_note_web_outcome
 
 # Declared for the parallel-updates quality rule. Conversation turns are not
@@ -360,15 +360,17 @@ class ClaudeConversationEntity(conversation.ConversationEntity):
             )
 
         # B. Fresh read, streamed live into the chat log. When vision is enabled,
-        # attach at most one Assist-exposed camera the message clearly refers to.
-        image_entity = (
-            resolve_camera(hass, text)
-            if entry.options.get(CONF_CAMERA_VISION, False)
-            else None
-        )
+        # the model is told which Assist-exposed cameras it may look at.
+        cameras, image_entity = self._vision_request(entry, text)
         try:
             result, streamed = await self._async_stream_read(
-                user_input, chat_log, text, conv_id, caller, image_entity
+                user_input,
+                chat_log,
+                text,
+                conv_id,
+                caller,
+                image_entity,
+                cameras=cameras,
             )
         except ClaudeError as err:
             return await self._error(user_input, chat_log, err)
@@ -437,6 +439,18 @@ class ClaudeConversationEntity(conversation.ConversationEntity):
             message = f"{proposed}\n\n{words('confirm_ask')}".strip() + note
         return await self._reply(user_input, chat_log, message)
 
+    def _vision_request(
+        self, entry: ClaudeConfigEntry, text: str
+    ) -> tuple[list[dict[str, str]] | None, str | None]:
+        """Return a read's ``cameras`` and ``image_entity``; at most one is set."""
+        if not entry.options.get(CONF_CAMERA_VISION, False):
+            return None, None
+        if self.coordinator.client.supports_cameras:
+            return list_cameras(self.coordinator.hass), None
+        # An app without ``cameras``: at most one camera, picked from the words.
+        # Delete this branch once the minimum app version lists the field.
+        return None, resolve_camera(self.coordinator.hass, text)
+
     async def _async_auto_write(
         self,
         user_input: conversation.ConversationInput,
@@ -492,6 +506,7 @@ class ClaudeConversationEntity(conversation.ConversationEntity):
         caller: str | None,
         image_entity: str | None,
         edit_automation: dict[str, Any] | None = None,
+        cameras: list[dict[str, str]] | None = None,
     ) -> tuple[PromptResult, str]:
         """Stream a read into the chat log; return its result and what streamed.
 
@@ -515,6 +530,7 @@ class ClaudeConversationEntity(conversation.ConversationEntity):
                 surface=_surface(user_input),
                 edit_automation=edit_automation,
                 memory=self._memory_for_prompt(caller),
+                cameras=cameras,
             ):
                 if isinstance(chunk, PromptResult):
                     captured["result"] = chunk

@@ -1,10 +1,13 @@
-"""Resolve which camera (if any) a chat message wants Claude to look at.
+"""Say which cameras Claude may look at.
 
-Vision is opt-in and privacy-bounded: a camera is only ever attached when the
-message is clearly visual AND exactly one camera can be resolved AND that camera
-is exposed to Assist — the same ceiling as everything else Claude can see. The
-integration passes only the entity_id; the app fetches and downscales the
-snapshot itself.
+Vision is opt-in and privacy-bounded: only a camera exposed to Assist is ever
+named to the app — the same ceiling as everything else Claude can see. The
+integration passes entity ids, names and areas; the app fetches and downscales
+any snapshot itself.
+
+An app that lists ``cameras`` is offered every such camera and the model decides
+whether to look (:func:`list_cameras`). An older app takes one camera per
+request, so :func:`resolve_camera` has to pick it from the words of the message.
 """
 
 from __future__ import annotations
@@ -20,7 +23,12 @@ from homeassistant.helpers import (
     floor_registry as fr,
 )
 
-from .const import ASSIST_ASSISTANT, LOGGER
+from .const import (
+    ASSIST_ASSISTANT,
+    LOGGER,
+    MAX_CAMERA_LABEL_CHARS,
+    MAX_CAMERAS,
+)
 
 # Separators and punctuation are ignored when matching a camera label to the message,
 # so an area named "Frontyard" matches the spoken "front yard" (and "front-yard").
@@ -83,9 +91,29 @@ _CHANNEL_SUFFIXES = (
 def _strip_channel_suffix(name: str) -> str:
     """Drop a trailing camera-channel suffix so a location label matches a mention."""
     for suffix in _CHANNEL_SUFFIXES:
-        if name.endswith(suffix):
+        if name.lower().endswith(suffix):
             return name[: -len(suffix)].strip()
     return name
+
+
+@callback
+def _camera_place(
+    hass: HomeAssistant, entity_id: str
+) -> tuple[er.RegistryEntry | None, str, ar.AreaEntry | None]:
+    """Return a camera's registry entry, device name and area.
+
+    The entity's own area wins; the device's applies when it has none.
+    """
+    entry = er.async_get(hass).async_get(entity_id)
+    device = None
+    if entry is not None and entry.device_id is not None:
+        device = dr.async_get(hass).async_get(entry.device_id)
+    area_id = entry.area_id if entry is not None else None
+    if area_id is None and device is not None:
+        area_id = device.area_id
+    area = None if area_id is None else ar.async_get(hass).async_get_area(area_id)
+    device_name = "" if device is None else device.name_by_user or device.name or ""
+    return entry, device_name, area
 
 
 @callback
@@ -101,22 +129,14 @@ def _camera_names(hass: HomeAssistant, entity_id: str) -> list[str]:
     if (state := hass.states.get(entity_id)) is not None:
         names.append(state.name.lower())
 
-    entry = er.async_get(hass).async_get(entity_id)
-    device = None
+    entry, device_name, area = _camera_place(hass, entity_id)
     if entry is not None:
         # aliases may hold a COMPUTED_NAME sentinel (the friendly name, already
         # captured via state.name); keep only the user's explicit string aliases.
         names.extend(alias.lower() for alias in entry.aliases if isinstance(alias, str))
-        if entry.device_id is not None:
-            device = dr.async_get(hass).async_get(entry.device_id)
-    if device is not None:
-        names.append((device.name_by_user or device.name or "").lower())
+    names.append(device_name.lower())
 
-    # Prefer the entity's own area; fall back to the device's when it has none.
-    area_id = entry.area_id if entry is not None else None
-    if area_id is None and device is not None:
-        area_id = device.area_id
-    if area_id is not None and (area := ar.async_get(hass).async_get_area(area_id)):
+    if area is not None:
         names.append(area.name.lower())
         if area.floor_id is not None and (
             floor := fr.async_get(hass).async_get_floor(area.floor_id)
@@ -180,6 +200,67 @@ def _name_matches(hass: HomeAssistant, entity_id: str, normalized_text: str) -> 
 
 
 @callback
+def _exposed_cameras(hass: HomeAssistant) -> list[str]:
+    """Return the cameras exposed to Assist: the ceiling of what may be seen."""
+    return [
+        entity_id
+        for entity_id in hass.states.async_entity_ids("camera")
+        if async_should_expose(hass, ASSIST_ASSISTANT, entity_id)
+    ]
+
+
+@callback
+def _one_line(text: str) -> str:
+    """Collapse whitespace and cut to the length a camera label may have."""
+    return " ".join(text.split())[:MAX_CAMERA_LABEL_CHARS].rstrip()
+
+
+@callback
+def _camera_ref(hass: HomeAssistant, entity_id: str) -> dict[str, str]:
+    """Describe one camera as a person would: its name, aliases and area."""
+    entry, _device_name, area = _camera_place(hass, entity_id)
+    state = hass.states.get(entity_id)
+    friendly = state.name if state is not None else ""
+    name = _one_line(_strip_channel_suffix(friendly) or friendly) or _one_line(
+        entity_id
+    )
+    for alias in (
+        ()
+        if entry is None
+        else sorted(alias for alias in entry.aliases if isinstance(alias, str))
+    ):
+        longer = f"{name}, {' '.join(alias.split())}"
+        if len(longer) <= MAX_CAMERA_LABEL_CHARS:
+            name = longer
+    ref = {"entity_id": entity_id, "name": name}
+    if area is not None and (label := _one_line(area.name)):
+        ref["area"] = label
+    return ref
+
+
+@callback
+def list_cameras(hass: HomeAssistant) -> list[dict[str, str]]:
+    """Return the cameras to offer the app: one per physical camera, by name."""
+    cameras = sorted(
+        (
+            _camera_ref(hass, entity_id)
+            for entity_id in _dedupe_channels(hass, _exposed_cameras(hass))
+        ),
+        key=lambda ref: (ref["name"].casefold(), ref["entity_id"]),
+    )
+    if len(cameras) > MAX_CAMERAS:
+        LOGGER.debug(
+            "%d cameras are exposed; sending the first %d by name",
+            len(cameras),
+            MAX_CAMERAS,
+        )
+    return cameras[:MAX_CAMERAS]
+
+
+# Everything below that picks a camera from the words of a message serves only an
+# app that does not list ``cameras``. Delete it (the cue words, the name matching
+# and ``resolve_camera``) once the minimum app version has that field.
+@callback
 def resolve_camera(hass: HomeAssistant, text: str) -> str | None:
     """Return the one Assist-exposed camera the message refers to, else None.
 
@@ -188,11 +269,7 @@ def resolve_camera(hass: HomeAssistant, text: str) -> str | None:
     """
     if not _is_visual(text):
         return None
-    exposed = [
-        entity_id
-        for entity_id in hass.states.async_entity_ids("camera")
-        if async_should_expose(hass, ASSIST_ASSISTANT, entity_id)
-    ]
+    exposed = _exposed_cameras(hass)
     if not exposed:
         return None
 
