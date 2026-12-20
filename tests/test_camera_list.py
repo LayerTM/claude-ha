@@ -243,3 +243,161 @@ async def test_client_never_sends_the_list_to_an_app_without_the_field(
         pass
 
     assert "cameras" not in aioclient_mock.mock_calls[0][2]
+
+
+def _channel(
+    hass: HomeAssistant,
+    device_id: str,
+    key: str,
+    name: str,
+    *,
+    alias: str | None = None,
+    exposed: bool = True,
+) -> str:
+    """Add one camera entity of a device."""
+    registry = er.async_get(hass)
+    entry = registry.async_get_or_create(
+        "camera", "test", key, device_id=device_id, suggested_object_id=key
+    )
+    if alias is not None:
+        registry.async_update_entity(entry.entity_id, aliases=[alias])
+    _camera(hass, entry.entity_id, name, exposed=exposed)
+    return entry.entity_id
+
+
+def _device(hass: HomeAssistant, entry: MockConfigEntry) -> str:
+    entry.add_to_hass(hass)
+    return (
+        dr.async_get(hass)
+        .async_get_or_create(
+            config_entry_id=entry.entry_id, identifiers={(DOMAIN, "cam")}
+        )
+        .id
+    )
+
+
+async def test_control_and_format_characters_never_reach_the_app(
+    hass: HomeAssistant,
+    mock_config_entry: MockConfigEntry,
+    aioclient_mock: AiohttpClientMocker,
+) -> None:
+    """One bad label would make the app refuse the whole question."""
+    mock_config_entry.add_to_hass(hass)
+    areas = ar.async_get(hass)
+    bad = areas.async_create("Por\x07ch")
+    blank = areas.async_create("\ufeff\x00")
+    registry = er.async_get(hass)
+    for key, area, name, aliases in (
+        ("door", bad, "Door\x00\x00", ["x\x00y", "\x1b"]),
+        ("nameless", blank, "\ufeff", []),
+    ):
+        entry = registry.async_get_or_create(
+            "camera", "test", key, suggested_object_id=key
+        )
+        registry.async_update_entity(entry.entity_id, area_id=area.id, aliases=aliases)
+        _camera(hass, entry.entity_id, name)
+
+    body = await _ask(hass, mock_config_entry, aioclient_mock)
+
+    assert body["cameras"] == [
+        {"entity_id": "camera.nameless", "name": "camera.nameless"},
+        {"entity_id": "camera.door", "name": "Door, x y", "area": "Por ch"},
+    ]
+
+
+async def test_a_camera_the_app_would_refuse_is_left_out(
+    hass: HomeAssistant,
+    mock_config_entry: MockConfigEntry,
+    aioclient_mock: AiohttpClientMocker,
+) -> None:
+    """An object id over the app's bound costs that camera, not the list."""
+    _camera(hass, "camera." + "a" * 121, "Aaa")
+    _camera(hass, "camera." + "b" * 120, "Bbb")
+
+    body = await _ask(hass, mock_config_entry, aioclient_mock)
+
+    assert [camera["name"] for camera in body["cameras"]] == ["Bbb"]
+
+
+async def test_two_lenses_of_one_device_are_two_cameras(
+    hass: HomeAssistant,
+    mock_config_entry: MockConfigEntry,
+    aioclient_mock: AiohttpClientMocker,
+) -> None:
+    """Only channels with one name are one camera."""
+    device = _device(hass, mock_config_entry)
+    _channel(hass, device, "duo_0", "Duo Lens 0", alias="garden")
+    _channel(hass, device, "duo_1", "Duo Lens 1", alias="driveway")
+
+    body = await _ask(hass, mock_config_entry, aioclient_mock)
+
+    assert [camera["name"] for camera in body["cameras"]] == [
+        "Duo Lens 0, garden",
+        "Duo Lens 1, driveway",
+    ]
+
+
+async def test_aliases_of_every_exposed_channel_are_kept(
+    hass: HomeAssistant,
+    mock_config_entry: MockConfigEntry,
+    aioclient_mock: AiohttpClientMocker,
+) -> None:
+    """The channel that is not sent gives its aliases to the one that is."""
+    device = _device(hass, mock_config_entry)
+    _channel(hass, device, "y_high", "Yard High Resolution Channel", alias="lawn")
+    _channel(hass, device, "y_low", "Yard Low Resolution Channel", alias="pool cam")
+    _channel(
+        hass,
+        device,
+        "y_medium",
+        "Yard Medium Resolution Channel",
+        alias="secret",
+        exposed=False,
+    )
+
+    body = await _ask(hass, mock_config_entry, aioclient_mock)
+
+    assert body["cameras"] == [
+        {"entity_id": "camera.y_high", "name": "Yard, lawn, pool cam"}
+    ]
+
+
+async def test_exposure_is_applied_before_channels_collapse(
+    hass: HomeAssistant,
+    mock_config_entry: MockConfigEntry,
+    aioclient_mock: AiohttpClientMocker,
+) -> None:
+    """An unexposed preferred channel does not take the camera with it."""
+    device = _device(hass, mock_config_entry)
+    _channel(
+        hass,
+        device,
+        "y_high",
+        "Yard High Resolution Channel",
+        alias="secret",
+        exposed=False,
+    )
+    _channel(hass, device, "y_low", "Yard Low Resolution Channel", alias="pool cam")
+
+    body = await _ask(hass, mock_config_entry, aioclient_mock)
+
+    assert body["cameras"] == [{"entity_id": "camera.y_low", "name": "Yard, pool cam"}]
+
+
+async def test_client_refuses_both_camera_fields(
+    hass: HomeAssistant, aioclient_mock: AiohttpClientMocker
+) -> None:
+    """The app takes one of them; the client sends nothing with both."""
+    client = ClaudeClient(
+        async_get_clientsession(hass), TEST_BASE_URL, TEST_TOKEN, engine=CLAUDE
+    )
+    stream = client.async_prompt_stream(
+        "hi",
+        image_entity="camera.door",
+        cameras=[{"entity_id": "camera.door", "name": "Door"}],
+    )
+
+    with pytest.raises(ValueError, match="never both"):
+        await anext(stream)
+
+    assert not aioclient_mock.mock_calls

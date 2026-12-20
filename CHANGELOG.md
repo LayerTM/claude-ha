@@ -9,9 +9,10 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 ### Changed
 
 - Camera vision no longer guesses from the words whether a question needs a
-  camera. With an app that accepts a camera list, chat and voice requests name
-  the cameras exposed to Assist and Claude decides whether to look, so a question
-  in any language can use them. Older apps behave as before.
+  camera. With an app that accepts a camera list, chat and voice questions offer
+  the cameras exposed to Assist (at most 32) and Claude decides whether to look,
+  at most 3 snapshots per question, so a question in any language can use them.
+  Automation edits get none. Older apps behave as before.
 
 ## [1.19.1] - 2026-12-17
 

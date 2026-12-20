@@ -13,6 +13,7 @@ request, so :func:`resolve_camera` has to pick it from the words of the message.
 from __future__ import annotations
 
 import re
+import unicodedata
 
 from homeassistant.components.homeassistant.exposed_entities import async_should_expose
 from homeassistant.core import HomeAssistant, callback
@@ -74,6 +75,9 @@ def _is_visual(text: str) -> bool:
     lowered = text.lower()
     return any(cue in lowered for cue in _VISUAL_CUES)
 
+
+# The camera ids the app accepts in ``cameras``.
+_APP_CAMERA_ID = re.compile(r"camera\.[a-z0-9_]{1,120}")
 
 # A physical camera (UniFi Protect etc.) exposes several channels, each labelled
 # "<location> High/Medium/Low Resolution Channel". Users say the location, so we also
@@ -210,26 +214,66 @@ def _exposed_cameras(hass: HomeAssistant) -> list[str]:
 
 
 @callback
-def _one_line(text: str) -> str:
-    """Collapse whitespace and cut to the length a camera label may have."""
-    return " ".join(text.split())[:MAX_CAMERA_LABEL_CHARS].rstrip()
+def _clean(text: str) -> str:
+    """Return ``text`` as one line without control or format characters."""
+    return " ".join(
+        "".join(
+            " " if unicodedata.category(char) in ("Cc", "Cf") else char for char in text
+        ).split()
+    )
 
 
 @callback
-def _camera_ref(hass: HomeAssistant, entity_id: str) -> dict[str, str]:
-    """Describe one camera as a person would: its name, aliases and area."""
-    entry, _device_name, area = _camera_place(hass, entity_id)
+def _one_line(text: str) -> str:
+    """Clean a camera label and cut it to the length it may have."""
+    return _clean(text)[:MAX_CAMERA_LABEL_CHARS].rstrip()
+
+
+@callback
+def _channel_name(hass: HomeAssistant, entity_id: str) -> str:
+    """Return a camera's friendly name without its channel suffix."""
     state = hass.states.get(entity_id)
-    friendly = state.name if state is not None else ""
-    name = _one_line(_strip_channel_suffix(friendly) or friendly) or _one_line(
-        entity_id
-    )
-    for alias in (
-        ()
-        if entry is None
-        else sorted(alias for alias in entry.aliases if isinstance(alias, str))
-    ):
-        longer = f"{name}, {' '.join(alias.split())}"
+    friendly = _clean(state.name) if state is not None else ""
+    return _strip_channel_suffix(friendly) or friendly
+
+
+@callback
+def _group_channels(hass: HomeAssistant, entity_ids: list[str]) -> list[list[str]]:
+    """Group the channels of one physical camera: same device and same name.
+
+    A device can carry several lenses; their names differ, so each stays a
+    camera of its own.
+    """
+    registry = er.async_get(hass)
+    groups: dict[tuple[str, str], list[str]] = {}
+    for entity_id in entity_ids:
+        entry = registry.async_get(entity_id)
+        if entry is None or entry.device_id is None:
+            key = (entity_id, "")
+        else:
+            key = (entry.device_id, _channel_name(hass, entity_id).casefold())
+        groups.setdefault(key, []).append(entity_id)
+    return list(groups.values())
+
+
+@callback
+def _camera_ref(hass: HomeAssistant, channels: list[str]) -> dict[str, str]:
+    """Describe one camera as a person would: its name, aliases and area.
+
+    ``channels`` are its exposed channels; one is sent, with the aliases of all.
+    """
+    entity_id = _prefer_high_res(hass, channels)
+    _entry, _device_name, area = _camera_place(hass, entity_id)
+    name = _one_line(_channel_name(hass, entity_id) or entity_id)
+    aliases = {
+        _clean(alias)
+        for channel in channels
+        if (entry := _camera_place(hass, channel)[0]) is not None
+        for alias in entry.aliases
+        if isinstance(alias, str)
+    }
+    for alias in sorted(aliases - {""}):
+        longer = f"{name}, {alias}"
         if len(longer) <= MAX_CAMERA_LABEL_CHARS:
             name = longer
     ref = {"entity_id": entity_id, "name": name}
@@ -241,11 +285,14 @@ def _camera_ref(hass: HomeAssistant, entity_id: str) -> dict[str, str]:
 @callback
 def list_cameras(hass: HomeAssistant) -> list[dict[str, str]]:
     """Return the cameras to offer the app: one per physical camera, by name."""
+    # The app refuses the whole request over one id it does not take.
+    accepted = [
+        entity_id
+        for entity_id in _exposed_cameras(hass)
+        if _APP_CAMERA_ID.fullmatch(entity_id)
+    ]
     cameras = sorted(
-        (
-            _camera_ref(hass, entity_id)
-            for entity_id in _dedupe_channels(hass, _exposed_cameras(hass))
-        ),
+        (_camera_ref(hass, group) for group in _group_channels(hass, accepted)),
         key=lambda ref: (ref["name"].casefold(), ref["entity_id"]),
     )
     if len(cameras) > MAX_CAMERAS:

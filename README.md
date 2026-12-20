@@ -217,10 +217,12 @@ look at cameras* in the options. Only cameras you have exposed to Assist can eve
 be seen. The app fetches and downscales each snapshot itself; the integration
 passes ids, names and areas, never images.
 
-- **With an app that accepts a camera list**, each question in chat or voice
-  carries the exposed cameras (entity id, name with aliases, area; one per
-  physical camera, at most the first 32 by name). Claude decides whether it needs
-  to look, in any language, and at which camera.
+- **With an app that accepts a camera list**, a question in chat or voice
+  carries the exposed cameras (entity id, name with aliases, area). Channels of
+  one device that share a name count as one camera, and at most 32 are offered,
+  the first by name. Claude decides whether it needs to look, in any language,
+  and takes at most 3 snapshots per question. A request to change an automation
+  gets no cameras.
 - **With an older app**, only a clearly visual question — "who's at the door?",
   "look at the backyard camera" — sends **one** snapshot, and only when exactly
   one camera resolves (by name, area or floor); it never guesses between cameras.

@@ -991,10 +991,12 @@ class ClaudeClient:
         ``edit_automation`` is the current config of an automation to modify.
         ``memory`` is the remembered facts to send (only when non-empty).
         ``cameras`` are the cameras the model may look at; an empty list is not
-        sent, and the list never travels with ``image_entity``.
+        sent. Passing it together with ``image_entity`` raises ``ValueError``.
         Each optional field is sent only if the app accepts it (see
         :meth:`accepts`).
         """
+        if image_entity is not None and cameras is not None:
+            raise ValueError("image_entity and cameras are never both sent")
         self._check_prompt(prompt)
         payload: dict[str, object] = {"prompt": prompt, "mode": MODE_READ}
         self._put(payload, REQUEST_STREAM, True)

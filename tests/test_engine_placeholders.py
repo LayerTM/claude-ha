@@ -176,9 +176,11 @@ _OPTIONS_OLD = {
         "is confirmed first."
     ),
     "component.claude_ha.options.step.init.data_description.camera_vision": (
-        "When on, Claude may look at a camera you have exposed to Assist to "
-        "answer a question (e.g. 'who's at the door?'), which sends it a "
-        "snapshot. Off by default; snapshots are more sensitive than state."
+        "When on, Claude may look at cameras you have exposed to Assist to "
+        "answer a question (e.g. 'who's at the door?'), which sends it "
+        "snapshots: up to 32 cameras are offered and up to 3 snapshots taken "
+        "per question (an older app sends one). Automation edits get none. Off "
+        "by default; snapshots are more sensitive than state."
     ),
 }
 
