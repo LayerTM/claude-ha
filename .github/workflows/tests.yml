@@ -25,6 +25,12 @@ jobs:
         run: |
           pip install -r requirements_test.txt
           python scripts/install_component_requirements.py
+      # The harness resolves Home Assistant's packages to the newest releases,
+      # but users run the set Home Assistant pins for its version; test that.
+      - name: Install Home Assistant's own pinned packages
+        run: python scripts/install_under_ha_constraints.py requirements_test.txt
+      - name: Show the pinned habluetooth
+        run: pip show habluetooth | grep '^Version'
       - name: mypy (strict)
         run: mypy custom_components/claude_ha
       - name: pytest (100% coverage)
@@ -48,6 +54,11 @@ jobs:
         run: |
           pip install -r requirements_min_ha.txt
           python scripts/install_component_requirements.py
+      # Same as in `test`: the set Home Assistant pins, not the newest.
+      - name: Install Home Assistant's own pinned packages
+        run: python scripts/install_under_ha_constraints.py requirements_min_ha.txt
+      - name: Show the pinned habluetooth
+        run: pip show habluetooth | grep '^Version'
       - name: Home Assistant is hacs.json's minimum
         run: |
           python - <<'PY'
