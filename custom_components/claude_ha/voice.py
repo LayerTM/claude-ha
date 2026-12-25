@@ -15,13 +15,12 @@ discovered from the running system rather than guessed.
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Awaitable, Callable
 from contextlib import suppress
 from dataclasses import dataclass
 import re
 from typing import Any
 
-from aiohasupervisor import SupervisorError, SupervisorServiceUnavailableError
+from aiohasupervisor import SupervisorError
 
 from homeassistant.components.hassio import (
     AddonError,
@@ -35,7 +34,11 @@ from homeassistant.data_entry_flow import UnknownFlow
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import entity_registry as er
 
-from .addon import get_addon_manager
+from .addon import (
+    async_when_supervisor_idle,
+    busy_deadline,
+    get_addon_manager,
+)
 from .const import LOGGER
 
 # assist_pipeline stores its data under ``hass.data[HassKey("assist_pipeline")]``.
@@ -113,37 +116,6 @@ def default_voice(language: str) -> str | None:
     return LANGUAGE_VOICES.get(language)
 
 
-# Supervisor answers 503 ("not ready, please try again later") to a start or
-# install while it is booting, restoring a backup or migrating its database. It
-# clears on its own, so the setup waits it out instead of failing at once.
-_BUSY_RETRY_SECONDS = 60.0
-_BUSY_RETRY_INTERVAL = 5.0
-
-
-def _busy_deadline() -> float:
-    """Return when one setup run stops waiting for a busy Supervisor."""
-    return asyncio.get_running_loop().time() + _BUSY_RETRY_SECONDS
-
-
-async def _async_when_supervisor_idle[T](
-    call: Callable[[], Awaitable[T]], deadline: float
-) -> T:
-    """Await a Supervisor call, retrying while Supervisor reports it is busy.
-
-    Only the 503 state is retried, until the run's shared ``deadline``; every
-    other failure (a rejected option, a missing app, no space) and a Supervisor
-    still busy at the deadline raise at once.
-    """
-    while True:
-        try:
-            return await call()
-        except AddonError as err:
-            busy = isinstance(err.__cause__, SupervisorServiceUnavailableError)
-            if not busy or asyncio.get_running_loop().time() >= deadline:
-                raise
-        await asyncio.sleep(_BUSY_RETRY_INTERVAL)
-
-
 async def _async_ensure_addon(
     hass: HomeAssistant,
     slug: str,
@@ -156,17 +128,17 @@ async def _async_ensure_addon(
     try:
         info = await manager.async_get_addon_info()
         if info.state is AddonState.NOT_INSTALLED:
-            await _async_when_supervisor_idle(manager.async_install_addon, deadline)
+            await async_when_supervisor_idle(manager.async_install_addon, deadline)
             info = await manager.async_get_addon_info()
         # Supervisor validates the whole option set, and apps grow required
         # options over time, so change only ours on top of what is stored.
-        await _async_when_supervisor_idle(
+        await async_when_supervisor_idle(
             lambda: manager.async_set_addon_options({**info.options, **options}),
             deadline,
         )
         info = await manager.async_get_addon_info()
         if info.state is not AddonState.RUNNING:
-            await _async_when_supervisor_idle(manager.async_start_addon, deadline)
+            await async_when_supervisor_idle(manager.async_start_addon, deadline)
     except AddonError as err:
         raise HomeAssistantError(
             translation_domain="claude_ha",
@@ -383,7 +355,7 @@ async def async_setup_voice_pipeline(
         if whisper_model:
             whisper_options["model"] = whisper_model
         # One busy-Supervisor budget for the whole setup, both apps included.
-        deadline = _busy_deadline()
+        deadline = busy_deadline()
         await _async_ensure_addon(
             hass, WHISPER_ADDON_SLUG, WHISPER_ADDON_NAME, whisper_options, deadline
         )

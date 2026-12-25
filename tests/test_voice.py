@@ -15,7 +15,7 @@ from aiohasupervisor import (
 import pytest
 from pytest_homeassistant.common import MockConfigEntry
 
-from custom_components.claude_ha import voice
+from custom_components.claude_ha import addon, voice
 from custom_components.claude_ha.const import CONF_VOICE_PIPELINE_ID, DOMAIN
 from custom_components.claude_ha.engines import engine_for_entry
 from custom_components.claude_ha.voice import (
@@ -123,7 +123,7 @@ async def test_ensure_addon_installs_configures_starts(
         WHISPER_ADDON_SLUG,
         "Whisper",
         {"model": "small-int8"},
-        voice._busy_deadline(),
+        addon.busy_deadline(),
     )
 
     manager.async_install_addon.assert_awaited_once()
@@ -148,7 +148,7 @@ async def test_ensure_addon_already_running(
     monkeypatch.setattr(voice, "get_addon_manager", lambda _h, _s, _n: manager)
 
     await voice._async_ensure_addon(
-        hass, PIPER_ADDON_SLUG, "Piper", {"voice": "x"}, voice._busy_deadline()
+        hass, PIPER_ADDON_SLUG, "Piper", {"voice": "x"}, addon.busy_deadline()
     )
 
     manager.async_install_addon.assert_not_awaited()
@@ -165,7 +165,7 @@ async def test_ensure_addon_wraps_error(
 
     with pytest.raises(HomeAssistantError):
         await voice._async_ensure_addon(
-            hass, WHISPER_ADDON_SLUG, "Whisper", {}, voice._busy_deadline()
+            hass, WHISPER_ADDON_SLUG, "Whisper", {}, addon.busy_deadline()
         )
 
 
@@ -182,7 +182,7 @@ async def test_ensure_addon_waits_out_a_busy_supervisor(
     hass: HomeAssistant, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """A 503 while Supervisor is busy is retried until the call goes through."""
-    monkeypatch.setattr(voice, "_BUSY_RETRY_INTERVAL", 0)
+    monkeypatch.setattr(addon, "_BUSY_RETRY_INTERVAL", 0)
     manager = MagicMock()
     manager.async_get_addon_info = AsyncMock(
         return_value=make_addon_info(AddonState.NOT_RUNNING)
@@ -194,7 +194,7 @@ async def test_ensure_addon_waits_out_a_busy_supervisor(
     monkeypatch.setattr(voice, "get_addon_manager", lambda _h, _s, _n: manager)
 
     await voice._async_ensure_addon(
-        hass, WHISPER_ADDON_SLUG, "Whisper", {}, voice._busy_deadline()
+        hass, WHISPER_ADDON_SLUG, "Whisper", {}, addon.busy_deadline()
     )
 
     assert manager.async_start_addon.await_count == 3
@@ -204,8 +204,8 @@ async def test_ensure_addon_gives_up_on_a_busy_supervisor(
     hass: HomeAssistant, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """A Supervisor that stays busy past the bound ends in the same error as before."""
-    monkeypatch.setattr(voice, "_BUSY_RETRY_INTERVAL", 0.01)
-    monkeypatch.setattr(voice, "_BUSY_RETRY_SECONDS", 0.05)
+    monkeypatch.setattr(addon, "_BUSY_RETRY_INTERVAL", 0.01)
+    monkeypatch.setattr(addon, "_BUSY_RETRY_SECONDS", 0.05)
     manager = MagicMock()
     manager.async_get_addon_info = AsyncMock(
         return_value=make_addon_info(AddonState.NOT_RUNNING)
@@ -216,7 +216,7 @@ async def test_ensure_addon_gives_up_on_a_busy_supervisor(
 
     with pytest.raises(HomeAssistantError) as raised:
         await voice._async_ensure_addon(
-            hass, WHISPER_ADDON_SLUG, "Whisper", {}, voice._busy_deadline()
+            hass, WHISPER_ADDON_SLUG, "Whisper", {}, addon.busy_deadline()
         )
 
     assert raised.value.translation_key == "voice_addon_failed"
@@ -227,7 +227,7 @@ async def test_ensure_addon_does_not_retry_a_real_failure(
     hass: HomeAssistant, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Only the busy state is retried: a rejected request fails at once."""
-    monkeypatch.setattr(voice, "_BUSY_RETRY_INTERVAL", 0)
+    monkeypatch.setattr(addon, "_BUSY_RETRY_INTERVAL", 0)
     err = AddonError("Failed to set the Whisper app options: bad option")
     err.__cause__ = SupervisorBadRequestError("bad option")
     manager = MagicMock()
@@ -239,7 +239,7 @@ async def test_ensure_addon_does_not_retry_a_real_failure(
 
     with pytest.raises(HomeAssistantError):
         await voice._async_ensure_addon(
-            hass, WHISPER_ADDON_SLUG, "Whisper", {}, voice._busy_deadline()
+            hass, WHISPER_ADDON_SLUG, "Whisper", {}, addon.busy_deadline()
         )
 
     manager.async_set_addon_options.assert_awaited_once()
@@ -249,8 +249,8 @@ async def test_busy_budget_is_shared_by_both_apps(
     hass: HomeAssistant, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Whisper and Piper draw on one busy budget: the second fails at the deadline."""
-    monkeypatch.setattr(voice, "_BUSY_RETRY_INTERVAL", 0.01)
-    monkeypatch.setattr(voice, "_BUSY_RETRY_SECONDS", 0.05)
+    monkeypatch.setattr(addon, "_BUSY_RETRY_INTERVAL", 0.01)
+    monkeypatch.setattr(addon, "_BUSY_RETRY_SECONDS", 0.05)
     monkeypatch.setattr(
         voice, "_async_addon_hosts", AsyncMock(return_value=frozenset({"h"}))
     )
@@ -900,7 +900,7 @@ async def test_ensure_addon_names_third_party_managers(
         manager.async_set_addon_options = AsyncMock()
         created = MagicMock(return_value=manager)
         monkeypatch.setattr("custom_components.claude_ha.addon.AddonManager", created)
-        await voice._async_ensure_addon(hass, slug, name, {}, voice._busy_deadline())
+        await voice._async_ensure_addon(hass, slug, name, {}, addon.busy_deadline())
         assert created.call_args.args[2:] == (name, slug)
 
 

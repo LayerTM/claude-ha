@@ -11,6 +11,9 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - A "yes" answered with "busy" or "rate limited" is no longer lost: nothing ran,
   so the change stays held until its original two minutes end and the next "yes"
   runs it. After any other error it is dropped as before.
+- Adding the integration while the Supervisor is busy (for example right after
+  a restart) waits for it, for up to a minute, when installing and starting the
+  app, instead of failing at once on "not ready".
 
 ## [1.20.0] - 2026-12-24
 

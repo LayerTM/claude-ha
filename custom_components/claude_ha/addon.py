@@ -9,7 +9,11 @@ the caller decides; nothing here picks one silently.
 
 from __future__ import annotations
 
+import asyncio
+from collections.abc import Awaitable, Callable
 from datetime import datetime
+
+from aiohasupervisor import SupervisorServiceUnavailableError
 
 from homeassistant.components.hassio import (
     AddonError,
@@ -34,6 +38,37 @@ from .issues import async_clear_issues, async_raise_issue
 
 DATA_ADDON_MANAGERS = f"{DOMAIN}_addon_managers"
 DATA_ADDON_WATCHES = f"{DOMAIN}_addon_watches"
+
+
+# Supervisor answers 503 ("not ready, please try again later") to a start or
+# install while it is booting, restoring a backup or migrating its database. It
+# clears on its own, so the setup waits it out instead of failing at once.
+_BUSY_RETRY_SECONDS = 60.0
+_BUSY_RETRY_INTERVAL = 5.0
+
+
+def busy_deadline() -> float:
+    """Return when one setup run stops waiting for a busy Supervisor."""
+    return asyncio.get_running_loop().time() + _BUSY_RETRY_SECONDS
+
+
+async def async_when_supervisor_idle[T](
+    call: Callable[[], Awaitable[T]], deadline: float
+) -> T:
+    """Await a Supervisor call, retrying while Supervisor reports it is busy.
+
+    Only the 503 state is retried, until the run's shared ``deadline``; every
+    other failure (a rejected option, a missing app, no space) and a Supervisor
+    still busy at the deadline raise at once.
+    """
+    while True:
+        try:
+            return await call()
+        except AddonError as err:
+            busy = isinstance(err.__cause__, SupervisorServiceUnavailableError)
+            if not busy or asyncio.get_running_loop().time() >= deadline:
+                raise
+        await asyncio.sleep(_BUSY_RETRY_INTERVAL)
 
 
 @callback
