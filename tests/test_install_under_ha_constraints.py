@@ -5,9 +5,11 @@ from __future__ import annotations
 import importlib.util
 from pathlib import Path
 from types import ModuleType
-from unittest.mock import MagicMock, patch
+from unittest.mock import patch
 
 import pytest
+
+import homeassistant
 
 SCRIPT = Path(__file__).parent.parent / "scripts" / "install_under_ha_constraints.py"
 
@@ -24,46 +26,34 @@ def _load() -> ModuleType:
 script = _load()
 
 
-def test_url_names_the_installed_release() -> None:
-    """The constraints come from the tag of the installed Home Assistant."""
-    with patch.object(script, "version", return_value="2026.12.2"):
-        assert script.constraints_url() == (
-            "https://raw.githubusercontent.com/home-assistant/core/2026.12.2"
-            "/homeassistant/package_constraints.txt"
-        )
-
-
-def test_installs_requirement_files_under_the_fetched_constraints() -> None:
-    """Every file is installed with one constraint file holding the fetch."""
-    response = MagicMock()
-    response.__enter__.return_value.read.return_value = b"habluetooth==7.2.1\n"
-    seen: dict[str, str] = {}
-
-    def call(command: list[str]) -> int:
-        seen["constraints"] = Path(command[command.index("-c") + 1]).read_text()
-        seen["command"] = " ".join(command[2:])
-        return 0
-
-    with (
-        patch.object(script, "version", return_value="2026.12.2"),
-        patch.object(script, "urlopen", return_value=response),
-        patch.object(script.subprocess, "call", side_effect=call),
+def test_installs_under_the_installed_packages_own_constraints() -> None:
+    """Every file is installed under the file Home Assistant ships."""
+    commands: list[list[str]] = []
+    with patch.object(
+        script.subprocess, "call", side_effect=lambda c: commands.append(c) or 0
     ):
         assert script.main(["a.txt", "b.txt"]) == 0
 
-    assert seen["constraints"] == "habluetooth==7.2.1\n"
-    assert seen["command"].startswith("pip install -c ")
-    assert seen["command"].endswith("-r a.txt -r b.txt")
+    command = commands[0]
+    constraints = Path(command[command.index("-c") + 1])
+    assert constraints == Path(homeassistant.__file__).with_name(
+        "package_constraints.txt"
+    )
+    assert constraints.is_file()
+    assert command[-4:] == ["-r", "a.txt", "-r", "b.txt"]
 
 
-def test_fetch_failure_fails() -> None:
-    """A fetch that fails is not swallowed."""
+def test_a_package_without_the_file_fails(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Nothing is installed unconstrained."""
     with (
-        patch.object(script, "version", return_value="2026.12.2"),
-        patch.object(script, "urlopen", side_effect=OSError("down")),
-        pytest.raises(OSError),
+        patch.object(homeassistant, "__file__", str(tmp_path / "__init__.py")),
+        patch.object(script.subprocess, "call") as call,
     ):
-        script.main(["a.txt"])
+        assert script.main(["a.txt"]) == 1
+    call.assert_not_called()
+    assert "package_constraints.txt" in capsys.readouterr().err
 
 
 def test_requires_a_requirements_file(capsys: pytest.CaptureFixture[str]) -> None:
