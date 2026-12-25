@@ -6,6 +6,12 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Fixed
+
+- Adding the integration while the Supervisor is busy (for example right after
+  a restart) waits for it, for up to a minute, when installing and starting the
+  app, instead of failing at once on "not ready".
+
 ## [1.20.0] - 2026-12-24
 
 ### Changed

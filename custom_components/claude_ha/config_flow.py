@@ -27,7 +27,12 @@ from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.helpers.hassio import is_hassio
 from homeassistant.helpers.service_info.hassio import HassioServiceInfo
 
-from .addon import async_find_addon_slugs, get_addon_manager
+from .addon import (
+    async_find_addon_slugs,
+    async_when_supervisor_idle,
+    busy_deadline,
+    get_addon_manager,
+)
 from .api import ClaudeClient, ClaudeEngineMismatchError, ClaudeError
 from .const import (
     ADDON_OPTION_API_TOKEN,
@@ -77,6 +82,7 @@ class ClaudeConfigFlow(ConfigFlow, domain=DOMAIN):
         self._addon_choices: list[str] = []
         self.install_task: asyncio.Task[None] | None = None
         self.start_task: asyncio.Task[None] | None = None
+        self._busy_until: float | None = None
 
     async def async_step_user(
         self, user_input: dict[str, Any] | None = None
@@ -388,11 +394,21 @@ class ClaudeConfigFlow(ConfigFlow, domain=DOMAIN):
         assert self._addon_slug is not None
         return get_addon_manager(self.hass, self._addon_slug)
 
+    def _deadline(self) -> float:
+        """Return when this flow stops waiting for a busy Supervisor."""
+        if self._busy_until is None:
+            self._busy_until = busy_deadline()
+        return self._busy_until
+
     async def _async_install_addon(self) -> None:
-        await self._addon_manager.async_schedule_install_addon()
+        await async_when_supervisor_idle(
+            self._addon_manager.async_schedule_install_addon, self._deadline()
+        )
 
     async def _async_start_addon(self) -> None:
-        await self._addon_manager.async_schedule_start_addon()
+        await async_when_supervisor_idle(
+            self._addon_manager.async_schedule_start_addon, self._deadline()
+        )
 
     async def _async_addon_connection_info(self) -> dict[str, Any]:
         """Obtain host/port/token from app discovery, falling back to options."""

@@ -146,7 +146,8 @@ port and a freshly generated token through Supervisor discovery, and Home
 Assistant surfaces a one-click setup. You can also add it from **Settings →
 Devices & services → Add integration → AI Agent**, which first asks which
 agent to set up, then finds, installs (offering to add its repository if
-needed) and starts the app for you. There are no options to fill in. If
+needed) and starts the app for you, waiting a short while if the Supervisor is
+still busy (for example right after a restart). There are no options to fill in. If
 more than one app of the chosen agent is installed (for example a store
 build and a local build), setup asks which one to use; each one can be set up
 as its own entry, one agent per entry.

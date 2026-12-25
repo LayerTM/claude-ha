@@ -2,14 +2,17 @@
 
 from __future__ import annotations
 
-from collections.abc import Generator, Mapping
+import asyncio
+from collections.abc import Callable, Generator, Mapping
 import re
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
 
+from aiohasupervisor import SupervisorServiceUnavailableError
 import pytest
 from pytest_homeassistant.common import MockConfigEntry
 
+from custom_components.claude_ha import addon, config_flow
 from custom_components.claude_ha.const import (
     CONF_ADDON_SLUG,
     CONF_ENGINE,
@@ -472,6 +475,120 @@ async def test_user_flow_start_fails(
     assert result["type"] is FlowResultType.ABORT
     assert result["reason"] == "addon_start_failed"
     assert not hass.config_entries.async_entries(DOMAIN)
+
+
+def _failing_then_done(
+    failures: int,
+) -> Callable[[], asyncio.Future[None]]:
+    """Return a scheduled operation that Supervisor refuses as busy N times."""
+    remaining = [failures]
+
+    def _schedule() -> asyncio.Future[None]:
+        future: asyncio.Future[None] = asyncio.get_running_loop().create_future()
+        if remaining[0]:
+            remaining[0] -= 1
+            err = AddonError("Failed: Supervisor is not ready")
+            err.__cause__ = SupervisorServiceUnavailableError("not ready")
+            future.set_exception(err)
+        else:
+            future.set_result(None)
+        return future
+
+    return _schedule
+
+
+@pytest.mark.parametrize(
+    ("state", "operation"),
+    [
+        (AddonState.NOT_INSTALLED, "async_schedule_install_addon"),
+        (AddonState.NOT_RUNNING, "async_schedule_start_addon"),
+    ],
+)
+async def test_user_flow_waits_out_a_busy_supervisor(
+    hass: HomeAssistant,
+    mock_on_supervisor: None,
+    mock_addon_manager: MagicMock,
+    mock_status: None,
+    monkeypatch: pytest.MonkeyPatch,
+    state: AddonState,
+    operation: str,
+) -> None:
+    """A "not ready" that clears by itself does not end the setup."""
+    monkeypatch.setattr(addon, "_BUSY_RETRY_INTERVAL", 0)
+    mock_addon_manager.async_get_addon_info.return_value = make_addon_info(state)
+    scheduled = getattr(mock_addon_manager, operation)
+    scheduled.side_effect = _failing_then_done(2)
+
+    result = await _start_and_pick_engine(hass)
+    result = await hass.config_entries.flow.async_configure(
+        result["flow_id"], {CONF_USE_ADDON: True}
+    )
+    await _advance_progress(hass, result)
+
+    assert scheduled.call_count == 3
+    assert len(hass.config_entries.async_entries(DOMAIN)) == 1
+
+
+@pytest.mark.parametrize(
+    ("state", "operation", "reason"),
+    [
+        (
+            AddonState.NOT_INSTALLED,
+            "async_schedule_install_addon",
+            "addon_install_failed",
+        ),
+        (AddonState.NOT_RUNNING, "async_schedule_start_addon", "addon_start_failed"),
+    ],
+)
+async def test_user_flow_gives_up_on_a_busy_supervisor(
+    hass: HomeAssistant,
+    mock_on_supervisor: None,
+    mock_addon_manager: MagicMock,
+    monkeypatch: pytest.MonkeyPatch,
+    state: AddonState,
+    operation: str,
+    reason: str,
+) -> None:
+    """A Supervisor busy past the bound ends with the same message as before."""
+    monkeypatch.setattr(addon, "_BUSY_RETRY_INTERVAL", 0.01)
+    monkeypatch.setattr(addon, "_BUSY_RETRY_SECONDS", 0.05)
+    mock_addon_manager.async_get_addon_info.return_value = make_addon_info(state)
+    scheduled = getattr(mock_addon_manager, operation)
+    scheduled.side_effect = _failing_then_done(1000)
+
+    result = await _start_and_pick_engine(hass)
+    result = await hass.config_entries.flow.async_configure(
+        result["flow_id"], {CONF_USE_ADDON: True}
+    )
+    result = await _advance_progress(hass, result)
+
+    assert result["type"] is FlowResultType.ABORT
+    assert result["reason"] == reason
+    assert scheduled.call_count > 1
+
+
+async def test_install_and_start_share_one_deadline(
+    hass: HomeAssistant,
+    mock_on_supervisor: None,
+    mock_addon_manager: MagicMock,
+    mock_status: None,
+) -> None:
+    """One flow waits for a busy Supervisor on one budget, not one per step."""
+    mock_addon_manager.async_get_addon_info.return_value = make_addon_info(
+        AddonState.NOT_INSTALLED
+    )
+
+    with patch.object(
+        config_flow, "busy_deadline", wraps=addon.busy_deadline
+    ) as deadline:
+        result = await _start_and_pick_engine(hass)
+        result = await hass.config_entries.flow.async_configure(
+            result["flow_id"], {CONF_USE_ADDON: True}
+        )
+        await _advance_progress(hass, result)
+
+    mock_addon_manager.async_schedule_start_addon.assert_called_once()
+    deadline.assert_called_once()
 
 
 async def test_user_flow_cannot_connect(
