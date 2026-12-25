@@ -11,6 +11,7 @@ from pytest_homeassistant.common import (
 )
 from pytest_homeassistant.test_util.aiohttp import AiohttpClientMocker
 
+from custom_components.claude_ha.api import ClaudeRateLimitError
 from custom_components.claude_ha.confirm import EVENT_MOBILE_APP_ACTION
 from homeassistant.config_entries import ConfigEntryState
 from homeassistant.core import HomeAssistant
@@ -318,3 +319,150 @@ async def test_proposal_without_targets(
     calls = await _ask_notify(hass, aioclient_mock, resp=resp)
     assert len(calls) == 1
     assert "Affects" not in calls[0].data["message"]
+
+
+def _busy(mock: AiohttpClientMocker, status: int = 503) -> None:
+    """Make the next prompt requests fail with ``status``."""
+    mock.clear_requests()
+    mock.post(f"{TEST_BASE_URL}/api/prompt", status=status)
+
+
+def _free(mock: AiohttpClientMocker) -> None:
+    mock.clear_requests()
+    mock.post(f"{TEST_BASE_URL}/api/prompt", json=PROPOSAL_RESP)
+
+
+@pytest.mark.parametrize("status", [429, 503])
+async def test_busy_approve_is_offered_again_and_applies_once(
+    hass: HomeAssistant,
+    mock_config_entry: MockConfigEntry,
+    mock_status: None,
+    aioclient_mock: AiohttpClientMocker,
+    status: int,
+) -> None:
+    """A refused write keeps the proposal and sends the notification again."""
+    from custom_components.claude_ha.confirm import DATA_PENDING
+
+    await setup_integration(hass, mock_config_entry)
+    calls = await _ask_notify(hass, aioclient_mock)
+    executed = []
+    hass.bus.async_listen(
+        "claude_ha_action_executed", lambda e: executed.append(e.data)
+    )
+    approve = _actions(calls[0])[0]["action"]
+    (held,) = hass.data[DATA_PENDING].values()
+    expires_at = held.expires_at
+
+    _busy(aioclient_mock, status)
+    await _fire(hass, approve)
+
+    assert not executed
+    assert len(calls) == 2
+    assert calls[1].data["data"] == calls[0].data["data"]
+    assert calls[1].data["message"] == (
+        f"The app was busy and nothing was changed. {calls[0].data['message']}"
+    )
+    (held,) = hass.data[DATA_PENDING].values()
+    assert held.expires_at == expires_at
+    assert _post_count(aioclient_mock) == 1  # no automatic retry
+
+    _free(aioclient_mock)
+    await _fire(hass, approve)
+    await _fire(hass, approve)
+
+    assert _post_count(aioclient_mock) == 1
+    assert aioclient_mock.mock_calls[-1][2]["intents"] == PROPOSAL["intents"]
+    assert len(executed) == 1
+    assert len(calls) == 2
+
+
+async def test_busy_after_expiry_is_not_offered_again(
+    hass: HomeAssistant,
+    mock_config_entry: MockConfigEntry,
+    mock_status: None,
+    aioclient_mock: AiohttpClientMocker,
+    freezer,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A write refused after the proposal's expiry is logged and dropped."""
+    from custom_components.claude_ha import confirm
+
+    await setup_integration(hass, mock_config_entry)
+    calls = await _ask_notify(hass, aioclient_mock)
+    logged = []
+    monkeypatch.setattr(
+        confirm.logbook, "async_log_entry", lambda *a, **k: logged.append(a[2])
+    )
+
+    async def _slow_refusal(*args: object, **kwargs: object) -> None:
+        freezer.tick(timedelta(minutes=11))
+        raise ClaudeRateLimitError
+
+    monkeypatch.setattr(
+        mock_config_entry.runtime_data.client, "async_prompt", _slow_refusal
+    )
+    await _fire(hass, _actions(calls[0])[0]["action"])
+
+    assert len(calls) == 1
+    assert not hass.data[confirm.DATA_PENDING]
+    assert len(logged) == 1
+    assert logged[0].startswith("could not apply: Turn off the heater")
+
+
+async def test_other_error_drops_the_proposal(
+    hass: HomeAssistant,
+    mock_config_entry: MockConfigEntry,
+    mock_status: None,
+    aioclient_mock: AiohttpClientMocker,
+) -> None:
+    """A write that may have run is never offered twice."""
+    from custom_components.claude_ha.confirm import DATA_PENDING
+
+    await setup_integration(hass, mock_config_entry)
+    calls = await _ask_notify(hass, aioclient_mock)
+
+    _busy(aioclient_mock, 500)
+    await _fire(hass, _actions(calls[0])[0]["action"])
+
+    assert len(calls) == 1
+    assert not hass.data[DATA_PENDING]
+
+
+async def test_dismiss_after_busy_discards(
+    hass: HomeAssistant,
+    mock_config_entry: MockConfigEntry,
+    mock_status: None,
+    aioclient_mock: AiohttpClientMocker,
+) -> None:
+    """Dismiss on the second notification discards the proposal."""
+    from custom_components.claude_ha.confirm import DATA_PENDING
+
+    await setup_integration(hass, mock_config_entry)
+    calls = await _ask_notify(hass, aioclient_mock)
+    _busy(aioclient_mock)
+    await _fire(hass, _actions(calls[0])[0]["action"])
+
+    _free(aioclient_mock)
+    await _fire(hass, _actions(calls[1])[1]["action"])
+
+    assert not hass.data[DATA_PENDING]
+    assert _post_count(aioclient_mock) == 0
+
+
+async def test_failed_second_notification_is_logged(
+    hass: HomeAssistant,
+    mock_config_entry: MockConfigEntry,
+    mock_status: None,
+    aioclient_mock: AiohttpClientMocker,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """A second notification that cannot be sent does not break the listener."""
+    await setup_integration(hass, mock_config_entry)
+    calls = await _ask_notify(hass, aioclient_mock)
+    hass.services.async_remove("notify", NOTIFY)
+
+    _busy(aioclient_mock)
+    await _fire(hass, _actions(calls[0])[0]["action"])
+
+    assert "Could not send the Claude proposal notification again" in caplog.text
+    assert "Error doing job" not in caplog.text
