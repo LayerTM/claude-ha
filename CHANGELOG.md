@@ -6,6 +6,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [1.20.0] - 2026-12-24
+
 ### Changed
 
 - Camera vision no longer guesses from the words whether a question needs a
@@ -941,7 +943,8 @@ Initial release.
 - Full test suite (100% coverage), strict typing, and CI running hassfest, HACS
   validation, ruff, mypy, pytest and a secret scan.
 
-[Unreleased]: https://github.com/LayerTM/claude-ha/compare/v1.19.1...HEAD
+[Unreleased]: https://github.com/LayerTM/claude-ha/compare/v1.20.0...HEAD
+[1.20.0]: https://github.com/LayerTM/claude-ha/compare/v1.19.1...v1.20.0
 [1.19.1]: https://github.com/LayerTM/claude-ha/compare/v1.19.0...v1.19.1
 [1.19.0]: https://github.com/LayerTM/claude-ha/compare/v1.18.2...v1.19.0
 [1.18.2]: https://github.com/LayerTM/claude-ha/compare/v1.18.1...v1.18.2

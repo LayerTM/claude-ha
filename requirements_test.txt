@@ -1,5 +1,5 @@
 # Home Assistant's own test harness, released with Home Assistant and pinning
-# it exactly (2026.12.2 on Python 3.14). Its homeassistant pin decides every
+# it exactly (2026.12.3 on Python 3.14). Its homeassistant pin decides every
 # component requirement below it.
 pytest-homeassistant==2026.12.3
 # Coverage for the 100% gate (the harness does not bring it).
@@ -17,4 +17,4 @@ pytest-cov==7.1.0
 ruff==0.17.8
 mypy==2.5.0
 # Type stubs for PyYAML (conversation.py renders drafted automations as YAML).
-types-PyYAML==6.0.12.20261220
+types-PyYAML==6.0.12.20261223
