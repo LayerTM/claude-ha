@@ -197,6 +197,8 @@ whether to carry it out immediately or confirm:
   action it can *positively* prove benign — anything it can't resolve or bound
   falls back to confirmation. The confirmation replays the *exact validated
   actions*, so it never depends on the model remembering them.
+  If the app is busy or rate-limited when you answer `yes`, nothing has run and
+  you can say `yes` again until the two minutes are over.
 
 Criticality is judged per action, not per domain — a shade and a garage door are
 both `cover`, but only the garage door is confirmed. Requires the Claude Code
