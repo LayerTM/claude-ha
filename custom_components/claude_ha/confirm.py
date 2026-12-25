@@ -19,7 +19,7 @@ from homeassistant.config_entries import ConfigEntry, ConfigEntryState
 from homeassistant.core import Event, HomeAssistant, callback
 from homeassistant.util import dt as dt_util
 
-from .api import ClaudeError, MemoryChange, Proposal
+from .api import ClaudeError, ClaudeRateLimitError, MemoryChange, Proposal
 from .const import DOMAIN, EVENT_ACTION_EXECUTED, LOGGER, MODE_WRITE
 from .engines import engine_for_entry
 
@@ -71,6 +71,7 @@ class PendingProposal:
     delete_automation_id: str | None = None
     update_target_id: str | None = None
     memory_change: MemoryChange | None = None
+    notify_service: str | None = None
 
 
 @callback
@@ -100,18 +101,31 @@ async def async_send_proposal_notification(
     _prune(pending)
 
     pid = secrets.token_hex(6)
-    pending[pid] = PendingProposal(
+    held = pending[pid] = PendingProposal(
         entry_id=entry.entry_id,
         prompt=request.prompt,
         intents=proposal.intents,
         caller=request.caller,
         summary=proposal.summary,
         expires_at=dt_util.utcnow() + PENDING_TTL,
+        notify_service=notify_service,
     )
 
     engine = engine_for_entry(entry)
     assert engine is not None
-    message = f"{engine.name} suggests: {proposal.summary or 'a change'}."
+    await _async_notify(hass, engine.name, notify_service, pid, held)
+
+
+async def _async_notify(
+    hass: HomeAssistant,
+    engine_name: str,
+    notify_service: str,
+    pid: str,
+    proposal: PendingProposal,
+    preface: str = "",
+) -> None:
+    """Send the actionable Approve/Dismiss notification for a held proposal."""
+    message = f"{preface}{engine_name} suggests: {proposal.summary or 'a change'}."
     targets = sorted({t for item in proposal.intents for t in item.get("targets", [])})
     if targets:
         message += f" Affects: {', '.join(targets)}."
@@ -185,6 +199,28 @@ async def _async_handle_action(hass: HomeAssistant, event: Event) -> None:
         )
     except ClaudeError as err:
         LOGGER.error("Claude write failed: %s", err)
+        # A rate-limit refusal comes before anything runs, so the proposal can
+        # be offered again. The tapped notification is gone from the phone.
+        if (
+            isinstance(err, ClaudeRateLimitError)
+            and proposal.notify_service is not None
+            and proposal.expires_at >= dt_util.utcnow()
+        ):
+            pending[pid] = proposal
+            try:
+                await _async_notify(
+                    hass,
+                    logbook_name,
+                    proposal.notify_service,
+                    pid,
+                    proposal,
+                    "The app was busy and nothing was changed. ",
+                )
+            except Exception:  # noqa: BLE001 - a notify service may raise anything
+                LOGGER.exception(
+                    "Could not send the Claude proposal notification again"
+                )
+            return
         logbook.async_log_entry(
             hass, logbook_name, f"could not apply: {proposal.summary} ({err})", DOMAIN
         )

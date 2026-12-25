@@ -341,7 +341,9 @@ intents — only use `write` from automations you control, never on untrusted in
 
 Or let Home Assistant ask you to confirm on your phone: pass a `notify` target,
 and if Claude proposes a change you get an actionable **Approve / Dismiss**
-notification — **Approve** runs the confirmed write for you.
+notification — **Approve** runs the confirmed write for you. If the app is busy or
+rate-limited at that moment, nothing has run and the notification is sent again,
+valid until the original ten minutes end.
 
 ```yaml
 action: claude_ha.ask
