@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+from datetime import timedelta
 import json
 from typing import Any
 
 import aiohttp
+from freezegun.api import FrozenDateTimeFactory
 import pytest
 from pytest_homeassistant.common import MockConfigEntry
 from pytest_homeassistant.test_util.aiohttp import (
@@ -18,7 +20,7 @@ from custom_components.claude_ha.api import (
     ClaudeError,
     Proposal,
 )
-from custom_components.claude_ha.confirm import DATA_PENDING_CHAT
+from custom_components.claude_ha.confirm import CHAT_PENDING_TTL, DATA_PENDING_CHAT
 from custom_components.claude_ha.const import (
     DOMAIN,
     HEADER_CALLER,
@@ -1776,3 +1778,102 @@ async def test_auto_write_names_the_failed_target(
     assert _spoken(result) == (
         "Not done: Turn off the lamp. Failed: light.b (light.b is unavailable)."
     )
+
+
+async def _proposed_then_yes(
+    hass: HomeAssistant,
+    entry: MockConfigEntry,
+    aioclient_mock: AiohttpClientMocker,
+    write_answers: list[tuple[int, dict[str, Any]]],
+) -> tuple[list[dict], Any]:
+    """Hold a sensitive write; return the writes sent and a way to say "yes"."""
+    writes: list[dict] = []
+
+    async def _side_effect(
+        method: str, url: str, data: dict
+    ) -> AiohttpClientMockResponse:
+        if data.get("mode") != "write":
+            return AiohttpClientMockResponse(method, url, json=_WRITE_PROPOSAL)
+        writes.append(data)
+        status, body = write_answers.pop(0)
+        return AiohttpClientMockResponse(method, url, status=status, json=body)
+
+    aioclient_mock.post(f"{TEST_BASE_URL}/api/prompt", side_effect=_side_effect)
+    await setup_integration(hass, entry)
+    agent_id = _agent_id(hass, entry)
+    context = Context()
+    first = await conversation.async_converse(
+        hass, "turn off the lamps", None, context=context, agent_id=agent_id
+    )
+
+    async def _yes() -> conversation.ConversationResult:
+        return await conversation.async_converse(
+            hass, "yes", first.conversation_id, context=context, agent_id=agent_id
+        )
+
+    return writes, _yes
+
+
+@pytest.mark.parametrize(
+    ("status", "body"),
+    [(429, {}), (503, {}), (429, {"code": "rate_limited"}), (503, {"code": "busy"})],
+)
+async def test_yes_refused_as_busy_is_kept_for_the_next_yes(
+    hass: HomeAssistant,
+    mock_config_entry: MockConfigEntry,
+    mock_status: None,
+    aioclient_mock: AiohttpClientMocker,
+    status: int,
+    body: dict[str, Any],
+) -> None:
+    """A refusal before anything ran keeps the hold; the change then runs once."""
+    writes, yes = await _proposed_then_yes(
+        hass,
+        mock_config_entry,
+        aioclient_mock,
+        [(status, body), (200, {"text": "ok"})],
+    )
+
+    refused = await yes()
+    assert refused.response.response_type is intent.IntentResponseType.ERROR
+    done = await yes()
+    assert _spoken(done) == "Done: Turn off the lamps"
+    assert [write["intents"] for write in writes] == [writes[0]["intents"]] * 2
+
+    await yes()
+    assert len(writes) == 2
+
+
+async def test_yes_that_failed_after_the_start_does_not_keep_the_hold(
+    hass: HomeAssistant,
+    mock_config_entry: MockConfigEntry,
+    mock_status: None,
+    aioclient_mock: AiohttpClientMocker,
+) -> None:
+    """A change that may have run is never offered twice."""
+    writes, yes = await _proposed_then_yes(
+        hass, mock_config_entry, aioclient_mock, [(504, {})]
+    )
+
+    await yes()
+    await yes()
+    assert len(writes) == 1
+
+
+async def test_a_kept_hold_expires_when_it_first_would(
+    hass: HomeAssistant,
+    mock_config_entry: MockConfigEntry,
+    mock_status: None,
+    aioclient_mock: AiohttpClientMocker,
+    freezer: FrozenDateTimeFactory,
+) -> None:
+    """Keeping the hold does not start its time again."""
+    writes, yes = await _proposed_then_yes(
+        hass, mock_config_entry, aioclient_mock, [(429, {})]
+    )
+
+    freezer.tick(CHAT_PENDING_TTL - timedelta(seconds=10))
+    await yes()
+    freezer.tick(timedelta(seconds=11))
+    await yes()
+    assert len(writes) == 1
