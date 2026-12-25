@@ -29,6 +29,7 @@ from .api import (
     ClaudeAuthExpiredError,
     ClaudeConnectionError,
     ClaudeError,
+    ClaudeRateLimitError,
     MemoryChange,
     MemoryItem,
     PromptResult,
@@ -315,15 +316,11 @@ class ClaudeConversationEntity(conversation.ConversationEntity):
         # can be shared, and a yes from someone else is not that caller's yes.
         # The hold is keyed by caller too, so another caller's turn never sees,
         # replaces or discards it.
-        pending = pending_store.get((conv_id, caller))
-        if pending is not None and pending.entry_id == entry.entry_id:
-            del pending_store[conv_id, caller]
-            resolved = await self._resolve_pending(
-                user_input, chat_log, text, pending, words
-            )
-            if resolved is not None:
-                return resolved
-            # Neither/expired: fall through and treat as a fresh request.
+        resolved = await self._async_answer_hold(
+            user_input, chat_log, pending_store, words
+        )
+        if resolved is not None:
+            return resolved
 
         # A2. A "delete my <x> automation" request is handled locally against the
         # automation registry — it never goes to the model, and only ever removes
@@ -838,6 +835,35 @@ class ClaudeConversationEntity(conversation.ConversationEntity):
             user_input, chat_log, words("automation_updated", summary=summary)
         )
 
+    async def _async_answer_hold(
+        self,
+        user_input: conversation.ConversationInput,
+        chat_log: conversation.ChatLog,
+        pending_store: dict[tuple[str, str | None], PendingProposal],
+        words: Words,
+    ) -> conversation.ConversationResult | None:
+        """Take this turn as the answer to a held change, if one is waiting.
+
+        ``None`` means it is not one (nothing held, neither yes nor no, or
+        expired). The hold is dropped before the change runs, and put back only
+        when the app refused before running anything: a change that may have run
+        is never offered twice.
+        """
+        key = (chat_log.conversation_id, user_input.context.user_id)
+        pending = pending_store.get(key)
+        entry_id = self.coordinator.config_entry.entry_id
+        if pending is None or pending.entry_id != entry_id:
+            return None
+        del pending_store[key]
+        try:
+            return await self._resolve_pending(
+                user_input, chat_log, user_input.text, pending, words
+            )
+        except ClaudeRateLimitError as err:
+            # A proposal made meanwhile takes precedence.
+            pending_store.setdefault(key, pending)
+            return await self._error(user_input, chat_log, err)
+
     async def _resolve_pending(
         self,
         user_input: conversation.ConversationInput,
@@ -974,6 +1000,8 @@ class ClaudeConversationEntity(conversation.ConversationEntity):
                 if not err.actions:
                     return await self._error(user_input, chat_log, err)
                 actions: list[ActionOutcome] | None = err.actions
+            except ClaudeRateLimitError:
+                raise
             except ClaudeError as err:
                 return await self._error(user_input, chat_log, err)
             else:

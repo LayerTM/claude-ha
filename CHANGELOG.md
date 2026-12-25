@@ -6,6 +6,12 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Fixed
+
+- A "yes" answered with "busy" or "rate limited" is no longer lost: nothing ran,
+  so the change stays held until its original two minutes end and the next "yes"
+  runs it. After any other error it is dropped as before.
+
 ## [1.20.0] - 2026-12-24
 
 ### Changed
