@@ -123,7 +123,7 @@ async def test_ensure_addon_installs_configures_starts(
         WHISPER_ADDON_SLUG,
         "Whisper",
         {"model": "small-int8"},
-        addon.busy_deadline(),
+        addon.BusyBudget(),
     )
 
     manager.async_install_addon.assert_awaited_once()
@@ -148,7 +148,7 @@ async def test_ensure_addon_already_running(
     monkeypatch.setattr(voice, "get_addon_manager", lambda _h, _s, _n: manager)
 
     await voice._async_ensure_addon(
-        hass, PIPER_ADDON_SLUG, "Piper", {"voice": "x"}, addon.busy_deadline()
+        hass, PIPER_ADDON_SLUG, "Piper", {"voice": "x"}, addon.BusyBudget()
     )
 
     manager.async_install_addon.assert_not_awaited()
@@ -165,7 +165,7 @@ async def test_ensure_addon_wraps_error(
 
     with pytest.raises(HomeAssistantError):
         await voice._async_ensure_addon(
-            hass, WHISPER_ADDON_SLUG, "Whisper", {}, addon.busy_deadline()
+            hass, WHISPER_ADDON_SLUG, "Whisper", {}, addon.BusyBudget()
         )
 
 
@@ -194,7 +194,7 @@ async def test_ensure_addon_waits_out_a_busy_supervisor(
     monkeypatch.setattr(voice, "get_addon_manager", lambda _h, _s, _n: manager)
 
     await voice._async_ensure_addon(
-        hass, WHISPER_ADDON_SLUG, "Whisper", {}, addon.busy_deadline()
+        hass, WHISPER_ADDON_SLUG, "Whisper", {}, addon.BusyBudget()
     )
 
     assert manager.async_start_addon.await_count == 3
@@ -216,11 +216,36 @@ async def test_ensure_addon_gives_up_on_a_busy_supervisor(
 
     with pytest.raises(HomeAssistantError) as raised:
         await voice._async_ensure_addon(
-            hass, WHISPER_ADDON_SLUG, "Whisper", {}, addon.busy_deadline()
+            hass, WHISPER_ADDON_SLUG, "Whisper", {}, addon.BusyBudget()
         )
 
     assert raised.value.translation_key == "voice_addon_failed"
     assert 1 < manager.async_start_addon.await_count < 10
+
+
+async def test_busy_supervisor_is_given_sixty_seconds_of_waiting(
+    hass: HomeAssistant, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A Supervisor that stays busy fails after a minute of pauses, same message."""
+    pause = AsyncMock()
+    monkeypatch.setattr(addon.asyncio, "sleep", pause)
+    manager = MagicMock()
+    manager.async_get_addon_info = AsyncMock(
+        return_value=make_addon_info(AddonState.NOT_RUNNING)
+    )
+    manager.async_set_addon_options = AsyncMock()
+    manager.async_start_addon = AsyncMock(
+        side_effect=[_busy_error() for _ in range(50)]
+    )
+    monkeypatch.setattr(voice, "get_addon_manager", lambda _h, _s, _n: manager)
+
+    with pytest.raises(HomeAssistantError) as raised:
+        await voice._async_ensure_addon(
+            hass, WHISPER_ADDON_SLUG, "Whisper", {}, addon.BusyBudget()
+        )
+
+    assert raised.value.translation_key == "voice_addon_failed"
+    assert sum(call.args[0] for call in pause.await_args_list) == 60
 
 
 async def test_ensure_addon_does_not_retry_a_real_failure(
@@ -239,7 +264,7 @@ async def test_ensure_addon_does_not_retry_a_real_failure(
 
     with pytest.raises(HomeAssistantError):
         await voice._async_ensure_addon(
-            hass, WHISPER_ADDON_SLUG, "Whisper", {}, addon.busy_deadline()
+            hass, WHISPER_ADDON_SLUG, "Whisper", {}, addon.BusyBudget()
         )
 
     manager.async_set_addon_options.assert_awaited_once()
@@ -248,9 +273,9 @@ async def test_ensure_addon_does_not_retry_a_real_failure(
 async def test_busy_budget_is_shared_by_both_apps(
     hass: HomeAssistant, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Whisper and Piper draw on one busy budget: the second fails at the deadline."""
-    monkeypatch.setattr(addon, "_BUSY_RETRY_INTERVAL", 0.01)
-    monkeypatch.setattr(addon, "_BUSY_RETRY_SECONDS", 0.05)
+    """Whisper and Piper draw on one busy budget: the second finds it spent."""
+    monkeypatch.setattr(addon, "_BUSY_RETRY_INTERVAL", 1 / 128)
+    monkeypatch.setattr(addon, "_BUSY_RETRY_SECONDS", 5 / 128)
     monkeypatch.setattr(
         voice, "_async_addon_hosts", AsyncMock(return_value=frozenset({"h"}))
     )
@@ -283,8 +308,52 @@ async def test_busy_budget_is_shared_by_both_apps(
         )
 
     assert raised.value.translation_placeholders["addon"] == PIPER_ADDON_SLUG
-    # Whisper spent most of the budget; a budget of its own gives Piper ~5 tries.
-    assert managers[PIPER_ADDON_SLUG].async_start_addon.await_count <= 2
+    # Whisper took four of the five pauses; a budget of its own gives Piper six tries.
+    assert managers[PIPER_ADDON_SLUG].async_start_addon.await_count == 2
+
+
+async def test_busy_start_after_a_long_install_is_waited_out(
+    hass: HomeAssistant, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The install takes its own time; only the busy pauses draw on the budget."""
+    monkeypatch.setattr(addon, "_BUSY_RETRY_INTERVAL", 0)
+    monkeypatch.setattr(
+        voice, "_async_addon_hosts", AsyncMock(return_value=frozenset({"h"}))
+    )
+    monkeypatch.setattr(voice, "_async_wait_for_engine", AsyncMock())
+    clock = hass.loop.time
+    skipped = [0.0]
+    monkeypatch.setattr(hass.loop, "time", lambda: clock() + skipped[0])
+    managers: dict[str, MagicMock] = {}
+
+    async def _long_install() -> None:
+        skipped[0] += 90
+
+    def _manager(_h: Any, slug: str, _n: str) -> MagicMock:
+        if slug not in managers:
+            manager = managers[slug] = MagicMock()
+            manager.async_get_addon_info = AsyncMock(
+                side_effect=[make_addon_info(AddonState.NOT_INSTALLED)]
+                + [make_addon_info(AddonState.NOT_RUNNING)] * 2
+            )
+            manager.async_install_addon = AsyncMock(side_effect=_long_install)
+            manager.async_set_addon_options = AsyncMock()
+            manager.async_start_addon = AsyncMock(side_effect=[_busy_error(), None])
+        return managers[slug]
+
+    monkeypatch.setattr(voice, "get_addon_manager", _manager)
+
+    await voice.async_setup_voice_pipeline(
+        hass,
+        "conversation.claude",
+        language="en",
+        whisper_model=None,
+        piper_voice="v",
+        pipeline_name="p",
+    )
+
+    assert managers[WHISPER_ADDON_SLUG].async_start_addon.await_count == 2
+    assert managers[PIPER_ADDON_SLUG].async_start_addon.await_count == 2
 
 
 async def test_setup_pipeline_twice_reuses_the_pipeline(
@@ -900,7 +969,7 @@ async def test_ensure_addon_names_third_party_managers(
         manager.async_set_addon_options = AsyncMock()
         created = MagicMock(return_value=manager)
         monkeypatch.setattr("custom_components.claude_ha.addon.AddonManager", created)
-        await voice._async_ensure_addon(hass, slug, name, {}, addon.busy_deadline())
+        await voice._async_ensure_addon(hass, slug, name, {}, addon.BusyBudget())
         assert created.call_args.args[2:] == (name, slug)
 
 
