@@ -6,6 +6,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [1.20.1] - 2026-12-27
+
 ### Fixed
 
 - A "yes" answered with "busy" or "rate limited" is no longer lost: nothing ran,
@@ -18,6 +20,9 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - Adding the integration while the Supervisor is busy (for example right after
   a restart) waits for it, for up to a minute, when installing and starting the
   app, instead of failing at once on "not ready".
+- `claude_ha.setup_voice` also waits for a busy Supervisor after a long app
+  install: the minute counts only the time spent waiting, not the time an install
+  or a start takes.
 
 ## [1.20.0] - 2026-12-24
 
@@ -956,7 +961,8 @@ Initial release.
 - Full test suite (100% coverage), strict typing, and CI running hassfest, HACS
   validation, ruff, mypy, pytest and a secret scan.
 
-[Unreleased]: https://github.com/LayerTM/claude-ha/compare/v1.20.0...HEAD
+[Unreleased]: https://github.com/LayerTM/claude-ha/compare/v1.20.1...HEAD
+[1.20.1]: https://github.com/LayerTM/claude-ha/compare/v1.20.0...v1.20.1
 [1.20.0]: https://github.com/LayerTM/claude-ha/compare/v1.19.1...v1.20.0
 [1.19.1]: https://github.com/LayerTM/claude-ha/compare/v1.19.0...v1.19.1
 [1.19.0]: https://github.com/LayerTM/claude-ha/compare/v1.18.2...v1.19.0
