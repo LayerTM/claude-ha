@@ -14,29 +14,90 @@ concurrency:
 permissions:
   contents: read
 
+# Every `run:` under a pipefail shell: GitHub's default returns only the last
+# command of a pipe, so a failing producer would leave the step green.
+defaults:
+  run:
+    shell: bash
+
+env:
+  # The repository and ref hacs/action validates, for the diagnosis of a failure.
+  HACS_REPOSITORY: ${{ github.event.pull_request.head.repo.full_name || github.repository }}
+  HACS_REF: ${{ github.event.pull_request.head.ref || github.event.ref || github.event.repository.default_branch }}
+
 jobs:
-  hacs:
+  # The validator downloads hacs.json from raw.githubusercontent.com, does not
+  # repeat a refused request and reports it as an invalid file. What fails stays
+  # with the runner (or its route) for minutes, so each try gets its own runner.
+  # The HTTP status behind it is printed when a try fails. A file that is really
+  # wrong fails all three.
+  #
+  # hacs/action is a Docker action, so the runner pulls ghcr.io/hacs/action
+  # while it sets a job up, before the first step. No step can fetch that image
+  # ahead of the runner, the way hassfest.yml does.
+  #
+  # Brand icons ship in-repo (custom_components/claude_ha/brand/):
+  # since HA 2026.3 custom integrations provide their own icons and are no
+  # longer added to home-assistant/brands.
+  try-1:
     runs-on: ubuntu-latest
+    outputs:
+      result: ${{ steps.validate.outcome }}
     steps:
-      - uses: actions/checkout@v7
-
-      # The registry answers `toomanyrequests` in under a second sometimes, which
-      # reddens the run before any of this repository's code is read. Warming the
-      # image here, with retries, takes the layer download out of the way.
-      #
-      # It does NOT make this job immune, unlike the same step in hassfest.yml:
-      # `hacs/action` is a container action, so the runner runs its own
-      # `docker pull ghcr.io/hacs/action:main` afterwards and that request can
-      # still be refused. The image must match what the runner pulls for the
-      # warm-up to count, hence the digest-free tag it resolves.
-      - name: Pre-pull the HACS image
-        uses: nick-fields/retry@ad984534de44a9489a53aefd81eb77f87c70dc60 # v4.0.0
-        with:
-          timeout_minutes: 10
-          max_attempts: 3
-          retry_wait_seconds: 30
-          command: docker pull ghcr.io/hacs/action:main
-
-      - uses: hacs/action@main
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - id: validate
+        continue-on-error: true
+        uses: hacs/action@main
         with:
           category: integration
+      - if: steps.validate.outcome == 'failure'
+        continue-on-error: true
+        run: bash .github/scripts/hacs_diagnose.sh
+
+  try-2:
+    needs: try-1
+    if: ${{ !cancelled() && needs.try-1.outputs.result != 'success' }}
+    runs-on: ubuntu-latest
+    outputs:
+      result: ${{ steps.validate.outcome }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - id: validate
+        continue-on-error: true
+        uses: hacs/action@main
+        with:
+          category: integration
+      - if: steps.validate.outcome == 'failure'
+        continue-on-error: true
+        run: bash .github/scripts/hacs_diagnose.sh
+
+  try-3:
+    needs: [try-1, try-2]
+    if: >-
+      ${{ !cancelled() && needs.try-1.outputs.result != 'success'
+      && needs.try-2.outputs.result != 'success' }}
+    runs-on: ubuntu-latest
+    outputs:
+      result: ${{ steps.validate.outcome }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - id: validate
+        continue-on-error: true
+        uses: hacs/action@main
+        with:
+          category: integration
+      - if: steps.validate.outcome == 'failure'
+        continue-on-error: true
+        run: bash .github/scripts/hacs_diagnose.sh
+
+  # The required check.
+  hacs:
+    needs: [try-1, try-2, try-3]
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - env:
+          RESULTS: ${{ join(needs.*.outputs.result, ' ') }}
+        run: |
+          echo "tries: $RESULTS"
+          [[ " $RESULTS " == *" success "* ]]
