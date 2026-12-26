@@ -47,28 +47,33 @@ _BUSY_RETRY_SECONDS = 60.0
 _BUSY_RETRY_INTERVAL = 5.0
 
 
-def busy_deadline() -> float:
-    """Return when one setup run stops waiting for a busy Supervisor."""
-    return asyncio.get_running_loop().time() + _BUSY_RETRY_SECONDS
+class BusyBudget:
+    """How long one setup run may still wait for a busy Supervisor.
 
-
-async def async_when_supervisor_idle[T](
-    call: Callable[[], Awaitable[T]], deadline: float
-) -> T:
-    """Await a Supervisor call, retrying while Supervisor reports it is busy.
-
-    Only the 503 state is retried, until the run's shared ``deadline``; every
-    other failure (a rejected option, a missing app, no space) and a Supervisor
-    still busy at the deadline raise at once.
+    Only the pauses after a "busy" answer draw on it: the time an install, an
+    option write or a start takes costs nothing.
     """
-    while True:
-        try:
-            return await call()
-        except AddonError as err:
-            busy = isinstance(err.__cause__, SupervisorServiceUnavailableError)
-            if not busy or asyncio.get_running_loop().time() >= deadline:
-                raise
-        await asyncio.sleep(_BUSY_RETRY_INTERVAL)
+
+    def __init__(self) -> None:
+        """Start with the whole budget."""
+        self._left = _BUSY_RETRY_SECONDS
+
+    async def async_call[T](self, call: Callable[[], Awaitable[T]]) -> T:
+        """Await a Supervisor call, retrying while Supervisor reports it is busy.
+
+        Only the 503 state is retried; every other failure (a rejected option, a
+        missing app, no space) and a Supervisor still busy when the budget is
+        spent raise at once.
+        """
+        while True:
+            try:
+                return await call()
+            except AddonError as err:
+                busy = isinstance(err.__cause__, SupervisorServiceUnavailableError)
+                if not busy or self._left <= 0:
+                    raise
+            self._left -= _BUSY_RETRY_INTERVAL
+            await asyncio.sleep(_BUSY_RETRY_INTERVAL)
 
 
 @callback

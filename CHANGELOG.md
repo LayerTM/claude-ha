@@ -20,6 +20,9 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - Adding the integration while the Supervisor is busy (for example right after
   a restart) waits for it, for up to a minute, when installing and starting the
   app, instead of failing at once on "not ready".
+- `claude_ha.setup_voice` also waits for a busy Supervisor after a long app
+  install: the minute counts only the time spent waiting, not the time an install
+  or a start takes.
 
 ## [1.20.0] - 2026-12-24
 

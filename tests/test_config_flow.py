@@ -12,7 +12,7 @@ from aiohasupervisor import SupervisorServiceUnavailableError
 import pytest
 from pytest_homeassistant.common import MockConfigEntry
 
-from custom_components.claude_ha import addon, config_flow
+from custom_components.claude_ha import addon
 from custom_components.claude_ha.const import (
     CONF_ADDON_SLUG,
     CONF_ENGINE,
@@ -567,28 +567,68 @@ async def test_user_flow_gives_up_on_a_busy_supervisor(
     assert scheduled.call_count > 1
 
 
-async def test_install_and_start_share_one_deadline(
+async def test_install_and_start_share_one_busy_budget(
+    hass: HomeAssistant,
+    mock_on_supervisor: None,
+    mock_addon_manager: MagicMock,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """One flow waits for a busy Supervisor on one budget, not one per step."""
+    monkeypatch.setattr(addon, "_BUSY_RETRY_INTERVAL", 1 / 128)
+    monkeypatch.setattr(addon, "_BUSY_RETRY_SECONDS", 5 / 128)
+    mock_addon_manager.async_get_addon_info.return_value = make_addon_info(
+        AddonState.NOT_INSTALLED
+    )
+    install = mock_addon_manager.async_schedule_install_addon
+    install.side_effect = _failing_then_done(4)
+    start = mock_addon_manager.async_schedule_start_addon
+    start.side_effect = _failing_then_done(1000)
+
+    result = await _start_and_pick_engine(hass)
+    result = await hass.config_entries.flow.async_configure(
+        result["flow_id"], {CONF_USE_ADDON: True}
+    )
+    result = await _advance_progress(hass, result)
+
+    assert result["reason"] == "addon_start_failed"
+    # The install took four of the five pauses, which leaves the start two tries.
+    assert install.call_count == 5
+    assert start.call_count == 2
+
+
+async def test_user_flow_waits_out_a_busy_start_after_a_long_install(
     hass: HomeAssistant,
     mock_on_supervisor: None,
     mock_addon_manager: MagicMock,
     mock_status: None,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """One flow waits for a busy Supervisor on one budget, not one per step."""
+    """The install takes its own time; only the busy pauses draw on the budget."""
+    monkeypatch.setattr(addon, "_BUSY_RETRY_INTERVAL", 0)
+    clock = hass.loop.time
+    skipped = [0.0]
+    monkeypatch.setattr(hass.loop, "time", lambda: clock() + skipped[0])
     mock_addon_manager.async_get_addon_info.return_value = make_addon_info(
         AddonState.NOT_INSTALLED
     )
+    installed = _failing_then_done(0)
 
-    with patch.object(
-        config_flow, "busy_deadline", wraps=addon.busy_deadline
-    ) as deadline:
-        result = await _start_and_pick_engine(hass)
-        result = await hass.config_entries.flow.async_configure(
-            result["flow_id"], {CONF_USE_ADDON: True}
-        )
-        await _advance_progress(hass, result)
+    def _long_install() -> asyncio.Future[None]:
+        skipped[0] += 90
+        return installed()
 
-    mock_addon_manager.async_schedule_start_addon.assert_called_once()
-    deadline.assert_called_once()
+    mock_addon_manager.async_schedule_install_addon.side_effect = _long_install
+    start = mock_addon_manager.async_schedule_start_addon
+    start.side_effect = _failing_then_done(2)
+
+    result = await _start_and_pick_engine(hass)
+    result = await hass.config_entries.flow.async_configure(
+        result["flow_id"], {CONF_USE_ADDON: True}
+    )
+    await _advance_progress(hass, result)
+
+    assert start.call_count == 3
+    assert len(hass.config_entries.async_entries(DOMAIN)) == 1
 
 
 async def test_user_flow_cannot_connect(

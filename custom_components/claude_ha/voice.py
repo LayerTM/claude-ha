@@ -35,8 +35,7 @@ from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import entity_registry as er
 
 from .addon import (
-    async_when_supervisor_idle,
-    busy_deadline,
+    BusyBudget,
     get_addon_manager,
 )
 from .const import LOGGER
@@ -121,24 +120,23 @@ async def _async_ensure_addon(
     slug: str,
     name: str,
     options: dict[str, object],
-    deadline: float,
+    budget: BusyBudget,
 ) -> None:
     """Install (if needed), configure and start one Supervisor app."""
     manager = get_addon_manager(hass, slug, name)
     try:
         info = await manager.async_get_addon_info()
         if info.state is AddonState.NOT_INSTALLED:
-            await async_when_supervisor_idle(manager.async_install_addon, deadline)
+            await budget.async_call(manager.async_install_addon)
             info = await manager.async_get_addon_info()
         # Supervisor validates the whole option set, and apps grow required
         # options over time, so change only ours on top of what is stored.
-        await async_when_supervisor_idle(
-            lambda: manager.async_set_addon_options({**info.options, **options}),
-            deadline,
+        await budget.async_call(
+            lambda: manager.async_set_addon_options({**info.options, **options})
         )
         info = await manager.async_get_addon_info()
         if info.state is not AddonState.RUNNING:
-            await async_when_supervisor_idle(manager.async_start_addon, deadline)
+            await budget.async_call(manager.async_start_addon)
     except AddonError as err:
         raise HomeAssistantError(
             translation_domain="claude_ha",
@@ -355,16 +353,16 @@ async def async_setup_voice_pipeline(
         if whisper_model:
             whisper_options["model"] = whisper_model
         # One busy-Supervisor budget for the whole setup, both apps included.
-        deadline = busy_deadline()
+        budget = BusyBudget()
         await _async_ensure_addon(
-            hass, WHISPER_ADDON_SLUG, WHISPER_ADDON_NAME, whisper_options, deadline
+            hass, WHISPER_ADDON_SLUG, WHISPER_ADDON_NAME, whisper_options, budget
         )
         await _async_ensure_addon(
             hass,
             PIPER_ADDON_SLUG,
             PIPER_ADDON_NAME,
             {"voice": piper_voice},
-            deadline,
+            budget,
         )
         # A prompt left over from an earlier attempt is already pending.
         for flow in hass.config_entries.flow.async_progress_by_handler(
