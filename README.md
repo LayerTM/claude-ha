@@ -189,6 +189,10 @@ whether to carry it out immediately or confirm:
 - **On a voice satellite** the outcome or the confirmation question is spoken
   after Claude's streamed answer, and the question (`… Shall I go ahead, yes or
   no?`) keeps the satellite listening, so you can answer `yes` or `no` aloud.
+- **The speaker's room is used when you name none.** "Turn on the light" said to
+  a voice satellite means the light in that satellite's area, with an app that
+  accepts it. Set the area of the satellite (or of its device) in Home
+  Assistant. A room you name wins, and "all lights" still means all of them.
 - **Important actions are held and confirmed** with a plain `yes` / `no` — anything
   the deterministic classifier flags (locks, alarms, garage/door/gate covers,
   firmware updates, router/AP and other config entities, and opaque-effect
@@ -554,7 +558,8 @@ does the least it can.
 - **Read-only by default.** Chat is treated as untrusted input and runs
   deny-by-default; state changes require explicit, scoped, confirmed intents.
 - **What leaves Home Assistant.** The integration sends these to the local app:
-  your message, the conversation id, the language, which surface it came from, the facts you chose
+  your message, the conversation id, the language, which surface it came from, the
+  name of the area you spoke from (if it has one), the facts you chose
   to remember, and — only if you turned on camera vision — the ids, names and
   areas of the cameras exposed to Assist (an older app gets only the id of the
   camera to look at). The integration itself attaches no entity states. The app then sends

@@ -71,6 +71,7 @@ from .const import (
     PROPOSAL_INTENTS,
     PROPOSAL_SUMMARY,
     REASON_AUTH_EXPIRED,
+    REQUEST_AREA,
     REQUEST_CAMERAS,
     REQUEST_CONFIRMATION,
     REQUEST_CONVERSATION_ID,
@@ -760,6 +761,11 @@ class ClaudeClient:
         return self.accepts(REQUEST_CAMERAS, listed_only=True)
 
     @property
+    def supports_area(self) -> bool:
+        """Whether the connected app lists ``area`` among its request fields."""
+        return self.accepts(REQUEST_AREA, listed_only=True)
+
+    @property
     def supports_web(self) -> bool:
         """Whether the connected app lists web answers among its request fields."""
         return self.accepts(REQUEST_WEB, listed_only=True)
@@ -968,7 +974,7 @@ class ClaudeClient:
             degraded=result.degraded,
         )
 
-    async def async_prompt_stream(
+    async def async_prompt_stream(  # noqa: PLR0913 - a keyword per request field
         self,
         prompt: str,
         *,
@@ -980,6 +986,7 @@ class ClaudeClient:
         edit_automation: dict[str, Any] | None = None,
         memory: list[MemoryItem] | None = None,
         cameras: list[dict[str, str]] | None = None,
+        area: str | None = None,
     ) -> AsyncIterator[StreamDelta | PromptResult]:
         """Stream a read: yield text deltas, then one final ``PromptResult``.
 
@@ -992,6 +999,7 @@ class ClaudeClient:
         ``memory`` is the remembered facts to send (only when non-empty).
         ``cameras`` are the cameras the model may look at; an empty list is not
         sent. Passing it together with ``image_entity`` raises ``ValueError``.
+        ``area`` is the name of the area the request was spoken from.
         Each optional field is sent only if the app accepts it (see
         :meth:`accepts`).
         """
@@ -1013,6 +1021,8 @@ class ClaudeClient:
             payload[REQUEST_MEMORY] = memory
         if cameras and self.supports_cameras:
             payload[REQUEST_CAMERAS] = cameras
+        if area is not None and self.supports_area:
+            payload[REQUEST_AREA] = area
         headers = self._auth_headers
         if caller:
             headers[HEADER_CALLER] = caller

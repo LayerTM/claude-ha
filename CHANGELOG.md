@@ -6,6 +6,14 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- A request spoken to a voice satellite now says which area it came from, so
+  "turn on the light" can mean the light in that room. It is the satellite's
+  area, else its device's, and is sent only to an app that accepts it, with
+  reads only: never with a web answer or with an action. An area name over 80
+  characters is not sent.
+
 ## [1.20.1] - 2026-12-27
 
 ### Fixed

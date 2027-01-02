@@ -68,6 +68,7 @@ from .entity import build_device_info
 from .issues import async_clear_issues, async_raise_issue
 from .memory import async_may_edit_household
 from .outcome import WriteWatch
+from .places import turn_area_name
 from .replies import Words, async_words
 from .risk import is_auto_ok
 from .vision import list_cameras, resolve_camera
@@ -528,6 +529,11 @@ class ClaudeConversationEntity(conversation.ConversationEntity):
                 edit_automation=edit_automation,
                 memory=self._memory_for_prompt(caller),
                 cameras=cameras,
+                area=turn_area_name(
+                    self.coordinator.hass,
+                    user_input.satellite_id,
+                    user_input.device_id,
+                ),
             ):
                 if isinstance(chunk, PromptResult):
                     captured["result"] = chunk
