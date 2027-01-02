@@ -154,6 +154,10 @@ REQUEST_IMAGE_ENTITY: Final = "image_entity"
 REQUEST_CAMERAS: Final = "cameras"
 MAX_CAMERAS: Final = 32
 MAX_CAMERA_LABEL_CHARS: Final = 80
+# Name of the area a read was spoken from (listed only, reads only; never with
+# web). One line, at most this many characters, or the app refuses the request.
+REQUEST_AREA: Final = "area"
+MAX_AREA_CHARS: Final = 80
 # Optional HA conversation language (e.g. "uk"/"en"/"pl") so the app can localize
 # its server-authored messages (the degraded-read apology, the budget notice). Purely
 # additive: an app that doesn't read it — or a missing value — falls back to English.

@@ -19,7 +19,6 @@ from homeassistant.components.homeassistant.exposed_entities import async_should
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers import (
     area_registry as ar,
-    device_registry as dr,
     entity_registry as er,
     floor_registry as fr,
 )
@@ -30,6 +29,7 @@ from .const import (
     MAX_CAMERA_LABEL_CHARS,
     MAX_CAMERAS,
 )
+from .places import entity_place
 
 # Separators and punctuation are ignored when matching a camera label to the message,
 # so an area named "Frontyard" matches the spoken "front yard" (and "front-yard").
@@ -104,18 +104,8 @@ def _strip_channel_suffix(name: str) -> str:
 def _camera_place(
     hass: HomeAssistant, entity_id: str
 ) -> tuple[er.RegistryEntry | None, str, ar.AreaEntry | None]:
-    """Return a camera's registry entry, device name and area.
-
-    The entity's own area wins; the device's applies when it has none.
-    """
-    entry = er.async_get(hass).async_get(entity_id)
-    device = None
-    if entry is not None and entry.device_id is not None:
-        device = dr.async_get(hass).async_get(entry.device_id)
-    area_id = entry.area_id if entry is not None else None
-    if area_id is None and device is not None:
-        area_id = device.area_id
-    area = None if area_id is None else ar.async_get(hass).async_get_area(area_id)
+    """Return a camera's registry entry, device name and area."""
+    entry, device, area = entity_place(hass, entity_id)
     device_name = "" if device is None else device.name_by_user or device.name or ""
     return entry, device_name, area
 
